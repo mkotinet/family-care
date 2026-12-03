@@ -29,6 +29,16 @@ _VAPID_CACHE = None
 def _vapid_key_file() -> Path:
     return Path(DB_PATH).parent / "vapid_keys.json"
 
+def _pem_to_raw_b64url(private_pem: str) -> str:
+    if not private_pem or serialization is None:
+        return ""
+    try:
+        priv = serialization.load_pem_private_key(private_pem.encode("utf-8"), password=None)
+        raw_num = priv.private_numbers().private_value.to_bytes(32, "big")
+        return base64.urlsafe_b64encode(raw_num).rstrip(b"=").decode("ascii")
+    except Exception:
+        return ""
+
 def get_or_create_vapid_keys() -> dict:
     """
     영구 볼륨(/app/data/vapid_keys.json)에 VAPID 키쌍을 1회 생성·보관하여
@@ -45,13 +55,15 @@ def get_or_create_vapid_keys() -> dict:
         try:
             data = json.loads(key_file.read_text(encoding="utf-8"))
             if data.get("private_pem") and data.get("public_key"):
+                if not data.get("private_key_b64url"):
+                    data["private_key_b64url"] = _pem_to_raw_b64url(data["private_pem"])
                 _VAPID_CACHE = data
                 return _VAPID_CACHE
         except Exception:
             pass
 
     if not WEBPUSH_AVAILABLE or ec is None or serialization is None:
-        return {"private_pem": "", "public_key": "", "subject": "mailto:minkim@danminlove.com"}
+        return {"private_pem": "", "private_key_b64url": "", "public_key": "", "subject": "mailto:minkim@danminlove.com"}
 
     private_key = ec.generate_private_key(ec.SECP256R1())
     private_pem = private_key.private_bytes(
@@ -65,9 +77,11 @@ def get_or_create_vapid_keys() -> dict:
         format=serialization.PublicFormat.UncompressedPoint,
     )
     public_b64url = base64.urlsafe_b64encode(pub_bytes).rstrip(b"=").decode("ascii")
+    private_b64url = _pem_to_raw_b64url(private_pem)
 
     data = {
         "private_pem": private_pem,
+        "private_key_b64url": private_b64url,
         "public_key": public_b64url,
         "subject": "mailto:minkim@danminlove.com",
         "created_at": datetime.now(KST).isoformat(),
@@ -125,9 +139,10 @@ def get_push_subscription_count(username: str) -> int:
     conn.close()
     return int(cnt)
 
-def _send_single_push_sync(sub_row: dict, payload_str: str, vapid_keys: dict) -> str:
+def _send_single_push_sync(sub_row: dict, payload_str: str, vapid_keys: dict, urgency: str = "high") -> str:
     """동기 pywebpush 실행 (asyncio.to_thread 내부에서 호출). 반환값: 'ok' | 'expired' | 'error'"""
-    if not WEBPUSH_AVAILABLE or not webpush or not vapid_keys.get("private_pem"):
+    raw_key = vapid_keys.get("private_key_b64url") or _pem_to_raw_b64url(vapid_keys.get("private_pem", ""))
+    if not WEBPUSH_AVAILABLE or not webpush or not raw_key:
         return "error"
     subscription_info = {
         "endpoint": sub_row["endpoint"],
@@ -140,8 +155,9 @@ def _send_single_push_sync(sub_row: dict, payload_str: str, vapid_keys: dict) ->
         webpush(
             subscription_info=subscription_info,
             data=payload_str,
-            vapid_private_key=vapid_keys["private_pem"],
-            vapid_claims={"sub": vapid_keys.get("subject", "mailto:minkim@danminlove.com")},
+            vapid_private_key=raw_key,
+            vapid_claims={"sub": str(vapid_keys.get("subject", "mailto:minkim@danminlove.com"))},
+            headers={"Urgency": urgency},
             ttl=300,
             timeout=6,
         )
@@ -194,7 +210,7 @@ async def send_web_push_to_user(
     )
 
     results = await asyncio.gather(
-        *(asyncio.to_thread(_send_single_push_sync, sub, payload_str, vapid_keys) for sub in subs),
+        *(asyncio.to_thread(_send_single_push_sync, sub, payload_str, vapid_keys, urgency) for sub in subs),
         return_exceptions=True,
     )
 

@@ -2,6 +2,8 @@ import sqlite3
 import json
 import os
 import secrets
+import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import zoneinfo
 from pathlib import Path
@@ -10,6 +12,7 @@ from backend.config import DB_PATH, TIMEZONE
 KST = zoneinfo.ZoneInfo(TIMEZONE)
 
 _WAL_INITIALIZED = False
+_LAST_CACHE_GC_TS = 0.0
 
 def get_db_connection():
     global _WAL_INITIALIZED
@@ -26,6 +29,18 @@ def get_db_connection():
         except Exception:
             pass
     return conn
+
+@contextmanager
+def db_session():
+    conn = get_db_connection()
+    try:
+        yield conn, conn.cursor()
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 # 4대 공식 가족 회원 정보 (하루퀴즈 연동, 다른 아이디 제외)
 FAMILY_ACCOUNTS = [
@@ -170,6 +185,15 @@ def init_db():
     )
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(username)")
+
+    # 3-4. 대기 중 긴급 위치 요청 큐 (푸시 미수신 상태에서 앱 실행/복귀 시 즉시 자동 위치 응답 유도)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS pending_pings (
+        target_username TEXT PRIMARY KEY,
+        requester_name TEXT NOT NULL,
+        requested_at TEXT NOT NULL
+    )
+    """)
 
     # 4. 가족 전용 실시간 채팅 메시지 테이블 (단체/1:1/다:1)
     cursor.execute("""
@@ -353,8 +377,13 @@ def set_cached_data(cache_key: str, data: dict, ttl_seconds: int = 300):
     VALUES (?, ?, ?)
     ON CONFLICT(cache_key) DO UPDATE SET data_json = excluded.data_json, expires_at = excluded.expires_at
     """, (cache_key, data_json, expires_at))
-    # 만료 캐시 자동 정리 (api_cache 무한 팽창 방지)
-    cursor.execute("DELETE FROM api_cache WHERE expires_at <= ?", (now_iso,))
+    global _LAST_CACHE_GC_TS
+    now_mono = time.monotonic()
+    if now_mono - _LAST_CACHE_GC_TS >= 300.0:
+        cursor.execute("DELETE FROM api_cache WHERE expires_at <= ?", (now_iso,))
+        cutoff_tok = (now_kst - timedelta(days=30)).isoformat()
+        cursor.execute("DELETE FROM user_tokens WHERE last_used_at < ?", (cutoff_tok,))
+        _LAST_CACHE_GC_TS = now_mono
 
     conn.commit()
     conn.close()

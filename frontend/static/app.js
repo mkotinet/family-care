@@ -100,6 +100,10 @@ function isChildUser(u) {
   return u.role_type === "CHILD" || u.username === "도비사랑녀" || u.username === "미니미니채";
 }
 
+function isLoggedFamilyUser(u) {
+  return Boolean(u && u.username && AppState.token);
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
   initClock();
   setupMobileLifecycle();
@@ -119,14 +123,16 @@ document.addEventListener("DOMContentLoaded", async () => {
   await checkAppVersionUpdate(true);
   await checkWhatsNewPopup();
 
-  // 주기적 버전 체크 (30초 주기)
+  // 주기적 버전 체크 (30초 주기, 백그라운드 유휴 탭에서는 스킵)
   setInterval(() => {
+    if (document.visibilityState === "hidden") return;
     checkAppVersionUpdate(false);
   }, 30000);
 
-  // 실시간 세션 유지 하트비트 전송 (30초 주기)
+  // 실시간 세션 유지 하트비트 전송 (30초 주기, 백그라운드 유휴 탭에서는 스킵)
   sendUserHeartbeat();
   setInterval(() => {
+    if (document.visibilityState === "hidden") return;
     sendUserHeartbeat();
   }, 30000);
 
@@ -141,8 +147,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     await autoDetectUserLocation();
   }
 
-  // 자녀 계정일 경우 스로틀·폴백 기반 백그라운드 감시 루프만 1회 등록
-  if (isChildUser(AppState.currentUser)) {
+  // 로그인한 가족(아빠·엄마·첫째·둘째) 전원 스로틀·폴백 기반 실시간 위치 감시 루프 1회 등록
+  if (isLoggedFamilyUser(AppState.currentUser)) {
     startChildLocationTracker({ skipImmediatePing: true });
   }
 
@@ -322,9 +328,9 @@ async function queryGeoPermissionState() {
   return "unknown";
 }
 
-// 자녀 기기 위치 권한/오류 상태 서버 보고 (부모 화면에서 원인 즉시 판별)
+// 가족 기기 위치 권한/오류 상태 서버 보고 (가족위치 화면에서 원인 즉시 판별)
 async function reportGpsPermissionStatus(statusStr) {
-  if (!AppState.token || !isChildUser(AppState.currentUser)) return;
+  if (!isLoggedFamilyUser(AppState.currentUser)) return;
   if (AppState._lastReportedGpsPerm === statusStr) return;
   AppState._lastReportedGpsPerm = statusStr;
   try {
@@ -346,9 +352,9 @@ async function reportGpsPermissionStatus(statusStr) {
   }
 }
 
-// 자녀 위치 서버 전송 단일 게이트 (25초/25m 중복 전송 스로틀로 1초 7회 폭주 원천 차단)
+// 가족 위치 서버 전송 단일 게이트 (25초/25m 중복 전송 스로틀로 1초 7회 폭주 원천 차단)
 async function reportChildLocationToServer(pos, opts = {}) {
-  if (!AppState.token || !isChildUser(AppState.currentUser) || !pos || !pos.coords) return null;
+  if (!isLoggedFamilyUser(AppState.currentUser) || !pos || !pos.coords) return null;
   const force = Boolean(opts.force);
   const source = opts.source || "WEB_GPS";
   const lat = pos.coords.latitude;
@@ -398,7 +404,7 @@ async function reportChildLocationToServer(pos, opts = {}) {
     const stEl = document.getElementById("childQuickStatusText");
     if (stEl) {
       const hhmm = new Intl.DateTimeFormat("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Seoul" }).format(new Date());
-      stEl.textContent = `🟢 ${hhmm} 부모님께 위치 전송 완료 (${data.landmark || "확인됨"})`;
+      stEl.textContent = `🟢 ${hhmm} 내 위치 자동 동기화 완료 (${data.landmark || "확인됨"})`;
       stEl.style.color = "#15803d";
     }
     return data;
@@ -439,7 +445,7 @@ async function sendChildSafeLocationNow(shareInChat = true) {
       }).catch(() => {});
     }
     if (typeof showToast === "function") {
-      showToast("✅ 부모님께 현재 위치를 안전하게 전송했습니다!", "success");
+      showToast("✅ 가족에게 현재 위치를 안전하게 전송했습니다!", "success");
     }
   } catch (err) {
     if (err && err.code === 1) {
@@ -457,7 +463,7 @@ async function sendChildSafeLocationNow(shareInChat = true) {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "📍 지금 부모님께 위치 보내기";
+      btn.textContent = "📍 지금 가족에게 내 위치 공유";
     }
   }
 }
@@ -539,8 +545,8 @@ async function autoDetectUserLocation() {
       await reloadOpenCategorySheet();
     }
 
-    // 자녀 계정 로그인 중일 경우 단일 게이트로 서버 보고 (중복 전송 차단)
-    if (isChildUser(AppState.currentUser)) {
+    // 로그인한 가족(아빠·엄마·첫째·둘째) 전원 단일 게이트로 서버 보고
+    if (isLoggedFamilyUser(AppState.currentUser)) {
       await reportChildLocationToServer(pos, { source: "WEB_GPS" });
     }
 
@@ -583,7 +589,7 @@ function setupMobileLifecycle() {
       refreshData();
       checkAppVersionUpdate(false);
       sendUserHeartbeat();
-      if (isChildUser(AppState.currentUser)) {
+      if (isLoggedFamilyUser(AppState.currentUser)) {
         triggerThrottledChildSync();
       }
     }
@@ -593,7 +599,7 @@ function setupMobileLifecycle() {
       refreshData();
       checkAppVersionUpdate(false);
       sendUserHeartbeat();
-      if (isChildUser(AppState.currentUser)) {
+      if (isLoggedFamilyUser(AppState.currentUser)) {
         triggerThrottledChildSync();
       }
     }
@@ -698,7 +704,7 @@ async function sendUserHeartbeat() {
   try {
     const ua = navigator.userAgent;
     const deviceInfo = /Android/i.test(ua) ? "Android Chrome" : (/iPhone|iPad/i.test(ua) ? "iOS Safari" : "Web Browser");
-    await fetch("/api/auth/heartbeat", {
+    const res = await fetch("/api/auth/heartbeat", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -710,6 +716,13 @@ async function sendUserHeartbeat() {
         device_info: deviceInfo
       })
     });
+    if (res.ok) {
+      const hb = await res.json();
+      if (hb && hb.pending_ping && isLoggedFamilyUser(AppState.currentUser)) {
+        showToastNotice(`🚨 ${hb.pending_ping.requester_name}님의 위치 확인 요청에 자동 응답합니다...`);
+        sendChildSafeLocationNow(true);
+      }
+    }
   } catch (e) {}
 }
 
@@ -747,16 +760,10 @@ function updateHeaderUserUI() {
     if (avatarEl) avatarEl.textContent = u.avatar || "👤";
     if (nameEl) nameEl.textContent = `${u.name} (${u.role_title})`;
 
-    // 부모 계정일 때만 아이 실시간 안심위치 버튼 및 배너 활성화, 자녀는 원클릭 안전 바 활성화
-    if (u.role_type === "PARENT") {
-      if (safetyBtn) safetyBtn.style.display = "inline-flex";
-      if (safetyBanner) safetyBanner.style.display = "flex";
-      if (childBar) childBar.style.display = "none";
-    } else {
-      if (safetyBtn) safetyBtn.style.display = "none";
-      if (safetyBanner) safetyBanner.style.display = "none";
-      if (childBar) childBar.style.display = "flex";
-    }
+    // 가족 4인 전원(아빠·엄마·첫째·둘째) 실시간 가족위치 버튼·배너·원클릭 위치/푸시 바 활성화
+    if (safetyBtn) safetyBtn.style.display = "inline-flex";
+    if (safetyBanner) safetyBanner.style.display = "flex";
+    if (childBar) childBar.style.display = "flex";
   } else {
     if (avatarEl) avatarEl.textContent = "🔐";
     if (nameEl) nameEl.textContent = "가족 로그인 필요";
@@ -821,6 +828,11 @@ async function initApp() {
     const headers = AppState.token ? { Authorization: `Bearer ${AppState.token}` } : {};
     const res = await fetch("/api/init", { headers });
     const data = await res.json();
+
+    if (data && data.pending_ping && isLoggedFamilyUser(AppState.currentUser)) {
+      showToastNotice(`🚨 ${data.pending_ping.requester_name}님의 위치 확인 요청에 자동 응답합니다...`);
+      setTimeout(() => sendChildSafeLocationNow(true), 400);
+    }
 
     AppState.familyMembers = data.family_members || [];
     if (data.default_location) {
@@ -3824,39 +3836,64 @@ async function toggleFavoritePlace(category, name, address = "", phone = "", sta
 // ==========================================
 // 5. 아이들 실시간 안심 위치 추적 모달 (부모 전용)
 // ==========================================
+function getMemberPinColor(username) {
+  const palette = {
+    "미니미니": "#2563eb",
+    "Ljh": "#db2777",
+    "도비사랑녀": "#d97706",
+    "미니미니채": "#059669"
+  };
+  return palette[username] || "#0284c7";
+}
+
+function switchSafetyMemberFilter(filterMode) {
+  AppState.safetyMemberFilter = filterMode || "ALL";
+  const tabMap = {
+    "ALL": "tabSafetyAll",
+    "CHILD": "tabSafetyChildren",
+    "PARENT": "tabSafetyParents"
+  };
+  Object.entries(tabMap).forEach(([k, id]) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.className = (k === AppState.safetyMemberFilter) ? "btn-filter-pill active" : "btn-filter-pill";
+  });
+  fetchFamilyLocations(true);
+}
+window.switchSafetyMemberFilter = switchSafetyMemberFilter;
+
 async function checkChildSafetySummary() {
-  if (!AppState.currentUser || AppState.currentUser.role_type !== "PARENT") return;
+  if (!AppState.currentUser || !AppState.token) return;
   try {
     const res = await fetch("/api/location/family");
     const data = await res.json();
-    const children = data.children || [];
+    const allMembers = data.members || [...(data.children || []), ...(data.parents || [])];
 
     const titleEl = document.getElementById("safetyBannerTitle");
     const subEl = document.getElementById("safetyBannerSub");
 
-    if (children.length > 0) {
-      const liveChildren = children.filter(c => c.has_fresh_location && c.gps_permission !== "DENIED");
-      const deniedChildren = children.filter(c => c.gps_permission === "DENIED");
+    if (allMembers.length > 0) {
+      const liveMembers = allMembers.filter(c => c.has_fresh_location && c.gps_permission !== "DENIED");
+      const deniedMembers = allMembers.filter(c => c.gps_permission === "DENIED");
 
-      if (deniedChildren.length > 0) {
-        if (titleEl) titleEl.textContent = `⚠️ 우리 아이 위치 권한 점검 필요 (${deniedChildren.map(c => c.role_title).join(", ")})`;
-      } else if (liveChildren.length === children.length) {
-        if (titleEl) titleEl.textContent = `🟢 우리 아이 안심 위치 (${children.length}명 실시간 확인)`;
-      } else if (liveChildren.length > 0) {
-        if (titleEl) titleEl.textContent = `🟡 우리 아이 안심 위치 (${liveChildren.length}명 실시간 / ${children.length - liveChildren.length}명 확인 필요)`;
+      if (deniedMembers.length > 0) {
+        if (titleEl) titleEl.textContent = `⚠️ 가족 위치 권한 점검 필요 (${deniedMembers.map(c => c.role_title).join(", ")})`;
+      } else if (liveMembers.length === allMembers.length) {
+        if (titleEl) titleEl.textContent = `🟢 우리 가족 4인 실시간 위치 확인`;
+      } else if (liveMembers.length > 0) {
+        if (titleEl) titleEl.textContent = `🟡 우리 가족 안심 위치 (${liveMembers.length}명 실시간 / ${allMembers.length - liveMembers.length}명 확인 필요)`;
       } else {
-        if (titleEl) titleEl.textContent = `🔴 우리 아이 실시간 위치 갱신 필요 (터치하여 호출)`;
+        if (titleEl) titleEl.textContent = `👨‍👩‍👧‍👧 우리 가족 실시간 위치 (터치하여 확인/호출)`;
       }
 
-      const summaryTexts = children.map(c => {
+      const summaryTexts = allMembers.map(c => {
         if (c.gps_permission === "DENIED") {
-          return `${c.role_title}: ⚠️권한 꺼짐`;
+          return `${c.role_title}: ⚠️권한꺼짐`;
         }
         if (c.has_fresh_location) {
-          return `${c.role_title}: 🟢${c.landmark || '확인됨'} (${c.time_diff_desc})`;
+          return `${c.role_title}: 🟢${c.landmark || '확인됨'}`;
         }
         if (c.has_real_gps) {
-          return `${c.role_title}: 🔴${c.time_diff_desc} 마지막(${c.landmark || '미상'})`;
+          return `${c.role_title}: 🔴${c.time_diff_desc}`;
         }
         return `${c.role_title}: ⚪미수신`;
       });
@@ -3877,6 +3914,7 @@ async function openSafetyModal() {
 function startSafetyPolling() {
   stopSafetyPolling();
   AppState.safetyPollingTimer = setInterval(() => {
+    if (document.visibilityState === "hidden") return;
     fetchFamilyLocations(true);
   }, 10000);
 }
@@ -3903,7 +3941,11 @@ async function fetchFamilyLocations(isSilent = false) {
   try {
     const res = await fetch("/api/location/family");
     const data = await res.json();
-    const children = data.children || [];
+    const allMembers = data.members || [...(data.children || []), ...(data.parents || [])];
+    const filterMode = AppState.safetyMemberFilter || "ALL";
+    const children = filterMode === "ALL"
+      ? allMembers
+      : allMembers.filter(m => m.role_type === filterMode);
 
     // 아이들 위치·신선도·푸시 연결·이동 동선 모니터링 카드 렌더링 (과거 위치 착시 원천 차단)
     const listEl = document.getElementById("safetyChildrenList");
@@ -4109,15 +4151,26 @@ function initLeafletSafetyMap(container, children) {
     fillOpacity: 0.15
   }).addTo(map).bindPopup('🛡️ 유진마젤란 안심 구역 (반경 250m)');
 
-  // 2. 아이들(첫째딸, 둘째딸) 전체 마커 렌더링
+  // 2. 가족 4인 전체 마커 렌더링 (동일 위치 겹침 방지 미세 분산 오프셋 적용)
   const boundsPoints = [[homeLat, homeLon]];
+  const renderedCoords = [];
 
-  (children || []).forEach(c => {
+  (children || []).forEach((c, idx) => {
     if (!c.latitude || !c.longitude) return;
-    boundsPoints.push([c.latitude, c.longitude]);
+    let dispLat = Number(c.latitude);
+    let dispLon = Number(c.longitude);
+    const hasOverlap = renderedCoords.some(pt =>
+      typeof calcHaversineMeters === "function" && calcHaversineMeters(pt[0], pt[1], dispLat, dispLon) < 18
+    );
+    if (hasOverlap) {
+      const angle = (idx * 90) * Math.PI / 180;
+      dispLat += Math.sin(angle) * 0.00014;
+      dispLon += Math.cos(angle) * 0.00014;
+    }
+    renderedCoords.push([dispLat, dispLon]);
+    boundsPoints.push([dispLat, dispLon]);
 
-    const isFirstChild = (c.username === "도비사랑녀");
-    const bgColor = isFirstChild ? "#f59e0b" : "#ec4899";
+    const bgColor = getMemberPinColor(c.username);
     const labelTitle = `${c.avatar} ${c.role_title} (${c.name})`;
 
     const childIcon = L.divIcon({
@@ -4127,7 +4180,7 @@ function initLeafletSafetyMap(container, children) {
       iconAnchor: [60, 14]
     });
 
-    L.marker([c.latitude, c.longitude], { icon: childIcon })
+    L.marker([dispLat, dispLon], { icon: childIcon })
       .addTo(map)
       .bindPopup(`
         <div style="font-size:12px;line-height:1.5;">
@@ -4186,16 +4239,28 @@ function initKakaoSafetyMap(container, children) {
     map: AppState.kakaoSafetyMap
   });
 
-  // 2. 아이들(첫째딸, 둘째딸) 실시간/안심 핀 전체 표출 및 한눈에 보기 바운드 설정
+  // 2. 가족 4인 실시간/안심 핀 전체 표출 및 겹침 방지 미세 분산 오프셋 적용
   const bounds = new kakao.maps.LatLngBounds();
   bounds.extend(new kakao.maps.LatLng(centerLat, centerLon));
+  const renderedKakaoCoords = [];
 
-  (children || []).forEach(c => {
+  (children || []).forEach((c, idx) => {
     if (!c.latitude || !c.longitude) return;
 
-    const isFirstChild = (c.username === "도비사랑녀");
-    const bgColor = isFirstChild ? "#f59e0b" : "#ec4899";
-    const cPos = new kakao.maps.LatLng(c.latitude, c.longitude);
+    let dispLat = Number(c.latitude);
+    let dispLon = Number(c.longitude);
+    const hasOverlap = renderedKakaoCoords.some(pt =>
+      typeof calcHaversineMeters === "function" && calcHaversineMeters(pt[0], pt[1], dispLat, dispLon) < 18
+    );
+    if (hasOverlap) {
+      const angle = (idx * 90) * Math.PI / 180;
+      dispLat += Math.sin(angle) * 0.00014;
+      dispLon += Math.cos(angle) * 0.00014;
+    }
+    renderedKakaoCoords.push([dispLat, dispLon]);
+
+    const bgColor = getMemberPinColor(c.username);
+    const cPos = new kakao.maps.LatLng(dispLat, dispLon);
     bounds.extend(cPos);
 
     const cMarker = new kakao.maps.Marker({
@@ -4362,7 +4427,7 @@ window.toggleChildHistoryTrail = toggleChildHistoryTrail;
 
 function renderTrailOnSafetyMap(items, username) {
   if (!items || items.length < 2) return;
-  const lineColor = (username === "도비사랑녀") ? "#f59e0b" : "#ec4899";
+  const lineColor = getMemberPinColor(username);
 
   // 기존 트레일 정리
   if (AppState._safetyTrailLayer) {
@@ -4404,9 +4469,9 @@ function requestChildLocationRefresh() {
   openSafetyModal();
 }
 
-// 화면 복귀/타이머 시 스로틀 기반 단일 자녀 위치 동기화 (중복 호출·권한 거부 루프 차단)
+// 화면 복귀/타이머 시 스로틀 기반 단일 가족 위치 동기화 (중복 호출·권한 거부 루프 차단)
 async function triggerThrottledChildSync() {
-  if (!navigator.geolocation || !isChildUser(AppState.currentUser) || isInAppBrowser()) return;
+  if (!navigator.geolocation || !isLoggedFamilyUser(AppState.currentUser) || isInAppBrowser()) return;
   if (document.visibilityState && document.visibilityState !== "visible") return;
   if (AppState._lastReportedGpsPerm === "DENIED") return;
   const permState = await queryGeoPermissionState();
@@ -4430,9 +4495,9 @@ async function triggerThrottledChildSync() {
   }
 }
 
-// 자녀 스마트폰 단일 스마트 위치 추적 엔진 (1초 7회 중복 폭주 제거 + 실내 폴백 + 권한 거부 시 조용히 정지)
+// 가족 구성원 단일 스마트 위치 추적 엔진 (1초 7회 중복 폭주 제거 + 실내 폴백 + 권한 거부 시 조용히 정지)
 function startChildLocationTracker(opts = {}) {
-  if (!navigator.geolocation || !isChildUser(AppState.currentUser) || isInAppBrowser()) return;
+  if (!navigator.geolocation || !isLoggedFamilyUser(AppState.currentUser) || isInAppBrowser()) return;
 
   if (!opts.skipImmediatePing) {
     triggerThrottledChildSync();
@@ -4514,12 +4579,16 @@ async function loadShortcutConfigsInGuide() {
       </div>
       ${list.map(c => {
         const safeKey = String(c.api_key || "").replace(/'/g, "\\'");
+        const safeQuick = String(c.quick_get_template || "").replace(/'/g, "\\'");
         const safeRole = String(c.role_title || c.username).replace(/'/g, "\\'");
         return `
           <div style="background: white; border: 1px solid #bfdbfe; border-radius: 9px; padding: 8px 10px; font-size: 11px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-              <strong style="color:#0f172a;">${c.avatar || '🔑'} ${escapeHtml(c.role_title)} (${escapeHtml(c.name)}) 전용 key</strong>
-              <button onclick="copyShortcutText('${safeKey}', '${safeRole} 단축어 키')" style="border:none; background:#10b981; color:white; border-radius:6px; padding:3px 8px; font-size:10.5px; font-weight:800; cursor:pointer;">📋 키 복사</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+              <strong style="color:#0f172a;">${c.avatar || '🔑'} ${escapeHtml(c.role_title)} (${escapeHtml(c.name)})</strong>
+              <div style="display:flex; gap:4px;">
+                <button onclick="copyShortcutText('${safeQuick}', '${safeRole} 원라인 GET URL')" style="border:none; background:#0284c7; color:white; border-radius:6px; padding:3px 8px; font-size:10.5px; font-weight:800; cursor:pointer;">📋 원라인 GET URL 복사</button>
+                <button onclick="copyShortcutText('${safeKey}', '${safeRole} 키')" style="border:none; background:#10b981; color:white; border-radius:6px; padding:3px 7px; font-size:10.5px; font-weight:800; cursor:pointer;">키 복사</button>
+              </div>
             </div>
             <div style="font-family:monospace; font-size:10.5px; color:#0369a1; word-break:break-all; margin-top:3px;">${escapeHtml(c.api_key || '')}</div>
             <div style="font-size:10px; color:#64748b; margin-top:2px;">최근 자동전송: ${escapeHtml(c.last_used_at || '아직 연동 전')}</div>
@@ -4687,9 +4756,10 @@ function openChatDrawer() {
   document.getElementById("chatDrawerBackdrop").className = "chat-drawer-backdrop active";
   loadChatMessages(AppState.currentChatRoom);
 
-  // 4초 간격 폴링
+  // 4초 간격 폴링 (백그라운드 유휴 탭에서는 스킵)
   clearInterval(AppState.chatPollingTimer);
   AppState.chatPollingTimer = setInterval(() => {
+    if (document.visibilityState === "hidden") return;
     loadChatMessages(AppState.currentChatRoom);
   }, 4000);
 }
@@ -4850,63 +4920,54 @@ function handleChatKeyDown(e) {
   }
 }
 
-// 채팅창에 내 현재 GPS 위치 말풍선 전송
+// 채팅창에 내 현재 GPS 위치 말풍선 전송 (실내 2단계 폴백 + 실패 시 가짜 집 좌표 오전송 차단)
 async function sendLocationInChat() {
   if (!requireFamilyLogin("위치 전송")) return;
   if (!navigator.geolocation) {
-    alert("위치 정보를 지원하지 않는 브라우저입니다.");
+    showToast("위치 정보를 지원하지 않는 브라우저입니다.", "error");
     return;
   }
 
   const senderRole = AppState.currentUser.role_title || AppState.currentUser.name || "가족";
+  showToast("📡 현재 위치를 측정 중입니다...", "info");
 
-  navigator.geolocation.getCurrentPosition(async (pos) => {
+  try {
+    const pos = await acquireBestPosition(true);
     const lat = pos.coords.latitude;
     const lon = pos.coords.longitude;
+    await syncLocationAddress(lat, lon, true);
+    const upd = await reportChildLocationToServer(pos, { source: "PING_REPLY", force: true });
+    const lm = (upd && upd.landmark) || `${senderRole} 님의 실시간 위치`;
+    const addr = (upd && upd.address) || (AppState.location && AppState.location.address) || "현재 위치";
 
-    try {
-      await fetch("/api/chat/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          room_id: AppState.currentChatRoom,
-          sender_username: AppState.currentUser.username,
-          text: `📍 ${senderRole} 님이 현재 위치를 공유했습니다!`,
-          msg_type: "LOCATION",
-          location_data: {
-            latitude: lat,
-            longitude: lon,
-            landmark: `${senderRole} 님의 실시간 위치`,
-            address: AppState.location.address || "경기도 남양주시 평내동"
-          }
-        })
-      });
-      showToast("📍 현재 위치를 채팅방에 공유했습니다!", "info");
-      loadChatMessages(AppState.currentChatRoom);
-    } catch (e) {}
-  }, (err) => {
-    console.warn("Geolocation error, using default home position:", err);
-    // GPS 실패 시 기본 위치로 공유 지원
-    fetch("/api/chat/send", {
+    await fetch("/api/chat/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         room_id: AppState.currentChatRoom,
         sender_username: AppState.currentUser.username,
-        text: `📍 ${senderRole} 님이 현재 위치를 공유했습니다!`,
+        text: `📍 ${senderRole} 님이 현재 위치를 공유했습니다! (${lm})`,
         msg_type: "LOCATION",
         location_data: {
-          latitude: AppState.location.lat,
-          longitude: AppState.location.lon,
-          landmark: `${senderRole} 님의 안심 위치 (우리 집 인근)`,
-          address: AppState.location.address || "경기도 남양주시 평내동"
+          latitude: lat,
+          longitude: lon,
+          landmark: lm,
+          address: addr
         }
       })
-    }).then(() => {
-      showToast("📍 현재 위치를 채팅방에 공유했습니다!", "info");
-      loadChatMessages(AppState.currentChatRoom);
     });
-  });
+    showToast("📍 현재 위치를 채팅방과 가족지도에 공유했습니다!", "success");
+    loadChatMessages(AppState.currentChatRoom);
+  } catch (err) {
+    if (err && err.code === 1) {
+      await reportGpsPermissionStatus("DENIED");
+      showToast("⚠️ 위치 권한이 꺼져 있어 위치를 보낼 수 없습니다. 설정에서 허용해 주세요.", "error");
+      openKeepAliveGuideModal("iphone");
+    } else {
+      await reportGpsPermissionStatus("TIMEOUT");
+      showToast("실내 GPS 신호가 약해 위치를 잡지 못했습니다. 창가에서 다시 시도해 주세요.", "error");
+    }
+  }
 }
 
 // ==========================================
@@ -5154,7 +5215,7 @@ async function submitFamilyLogin() {
       showToast(`🎉 ${d.user.role_title} (${d.user.name}) 계정으로 로그인되었습니다!`, "success");
       sendUserHeartbeat();
       syncPushButtonState();
-      if (isChildUser(d.user)) {
+      if (isLoggedFamilyUser(d.user)) {
         startChildLocationTracker();
       }
       await loadFavorites();
@@ -5461,6 +5522,7 @@ function initBusAlertSystem() {
   if (AppState.busAlertLoopTimer) clearInterval(AppState.busAlertLoopTimer);
   checkBusArrivalAlerts();
   AppState.busAlertLoopTimer = setInterval(() => {
+    if (document.visibilityState === "hidden" && (!AppState.busAlerts || AppState.busAlerts.length === 0)) return;
     checkBusArrivalAlerts();
   }, 15000);
 }
@@ -5684,6 +5746,9 @@ function refreshMyLocation() {
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
         await syncLocationAddress(lat, lon, true);
+        if (isLoggedFamilyUser(AppState.currentUser)) {
+          await reportChildLocationToServer(pos, { source: "WEB_GPS", force: true });
+        }
         await refreshData(true);
         await reloadOpenCategorySheet();
         if (typeof showToast === "function") {

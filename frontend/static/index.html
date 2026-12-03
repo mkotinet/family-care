@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=4.0, user-scalable=yes, viewport-fit=cover">
   <title>우리가족챙기기 - 데일리 라이프 비서</title>
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="stylesheet" href="/static/style.css?v=1.9.0">
-  <link rel="manifest" href="/manifest.json?v=1.9.0">
+  <link rel="stylesheet" href="/static/style.css?v=2.0.0">
+  <link rel="manifest" href="/manifest.json?v=2.0.0">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icons/icon-512.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="우리가족챙기기">
-  <meta name="app-version" content="1.9.0">
+  <meta name="app-version" content="2.0.0">
 
   <!-- Leaflet 오픈스트리트맵 엔진 (카카오맵 인증/로딩 실패 시 즉시 자동 폴백 / SRI 무결성 검증 적용) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" referrerpolicy="no-referrer" />
@@ -73,9 +73,9 @@
           <span id="textSizeIcon">🔍</span> <span class="btn-text" id="textSizeText">큰글씨</span>
         </button>
 
-        <!-- 부모 전용 우리 아이 안심위치 버튼 -->
-        <button class="header-btn btn-safety" id="btnOpenSafetyMap" onclick="openSafetyModal()" title="아이들 안심 위치" aria-label="우리 아이 안심 위치 보기">
-          <span>🛡️</span> <span class="btn-text">아이위치</span>
+        <!-- 가족 4인 실시간 위치 버튼 -->
+        <button class="header-btn btn-safety" id="btnOpenSafetyMap" onclick="openSafetyModal()" title="우리 가족 4인 실시간 위치" aria-label="우리 가족 실시간 위치 보기">
+          <span>👨‍👩‍👧‍👧</span> <span class="btn-text">가족위치</span>
         </button>
 
         <!-- 가족톡 버튼 -->
@@ -122,7 +122,7 @@
       </div>
       <div style="display: flex; gap: 6px;">
         <button id="btnChildSendLocNow" onclick="sendChildSafeLocationNow(true)" style="flex: 1.4; border: none; background: #0284c7; color: white; border-radius: 9px; padding: 8px 10px; font-size: 12px; font-weight: 800; cursor: pointer; box-shadow: 0 2px 5px rgba(2,132,199,0.25);">
-          📍 지금 부모님께 위치 보내기
+          📍 지금 가족에게 내 위치 공유
         </button>
         <button id="btnChildPushSubscribe" onclick="subscribeWebPush(true)" style="flex: 1; border: 1.5px solid #10b981; background: #ecfdf5; color: #047857; border-radius: 9px; padding: 8px 8px; font-size: 11.5px; font-weight: 800; cursor: pointer;">
           🔔 긴급 알림 켜기
@@ -130,12 +130,12 @@
       </div>
     </div>
 
-    <!-- 부모 로그인 시 노출되는 우리 아이 실시간 안심 상태 배너 -->
+    <!-- 로그인 시 노출되는 우리 가족 4인 실시간 안심 위치 배너 -->
     <div class="child-safety-banner" id="childSafetyBanner" onclick="openSafetyModal()">
-      <div class="safety-icon">🛡️</div>
+      <div class="safety-icon">👨‍👩‍👧‍👧</div>
       <div class="safety-info">
-        <div class="safety-title" id="safetyBannerTitle">우리 아이 실시간 안심 위치</div>
-        <div class="safety-sub" id="safetyBannerSub">첫째딸(도비사랑녀), 둘째딸(미니미니채) 모두 안심 구역에 있습니다.</div>
+        <div class="safety-title" id="safetyBannerTitle">우리 가족 실시간 안심 위치</div>
+        <div class="safety-sub" id="safetyBannerSub">아빠 · 엄마 · 첫째딸 · 둘째딸 실시간 위치를 확인하세요.</div>
       </div>
       <span class="safety-arrow">➔</span>
     </div>
@@ -382,7 +382,7 @@
     <div class="modal-content safety-modal-card" onclick="event.stopPropagation()">
       <div class="modal-header">
         <div class="modal-title">
-          <span>🛡️</span> 우리 아이 실시간 안심 위치
+          <span>👨‍👩‍👧‍👧</span> 우리 가족 4인 실시간 안심 위치
         </div>
         <button class="sheet-close-btn" onclick="closeSafetyModal()">✕</button>
       </div>
@@ -391,7 +391,7 @@
       <div class="safety-monitor-status-bar" id="safetyLiveStatusHeader" style="display: flex; align-items: center; justify-content: space-between; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 7px 12px; margin-bottom: 8px; font-size: 11px; color: #166534;">
         <div style="display: flex; align-items: center; gap: 6px;">
           <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e;"></span>
-          <span style="font-weight: 800;">아이들 계정 실시간 접속 모니터링 연동 중</span>
+          <span style="font-weight: 800;">아빠 · 엄마 · 첫째딸 · 둘째딸 실시간 위치 모니터링</span>
         </div>
         <span id="safetyLastCheckTime" style="font-size: 10px; color: #15803d; font-weight: 700;">방금 확인</span>
       </div>
@@ -413,8 +413,15 @@
         <div id="kakaoSafetyMap" style="width: 100%; height: 280px; border-radius: 14px; position: relative; z-index: 1;"></div>
       </div>
 
-      <!-- 선택한 자녀의 최근 이동 동선(Breadcrumb Trail) 타임라인 영역 -->
+      <!-- 선택한 구성원의 최근 이동 동선(Breadcrumb Trail) 타임라인 영역 -->
       <div id="safetyHistoryTimeline" style="display: none; margin-top: 10px; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 10px 12px;"></div>
+
+      <!-- 가족 그룹 필터 탭 바 -->
+      <div style="display: flex; gap: 6px; margin-top: 10px; margin-bottom: 4px;">
+        <button id="tabSafetyAll" class="btn-filter-pill active" style="flex: 1; padding: 7px; font-weight: 800; font-size: 12px;" onclick="switchSafetyMemberFilter('ALL')">👨‍👩‍👧‍👧 전체 가족 (4인)</button>
+        <button id="tabSafetyChildren" class="btn-filter-pill" style="flex: 1; padding: 7px; font-weight: 800; font-size: 12px;" onclick="switchSafetyMemberFilter('CHILD')">🐥🌸 아이들 (2인)</button>
+        <button id="tabSafetyParents" class="btn-filter-pill" style="flex: 1; padding: 7px; font-weight: 800; font-size: 12px;" onclick="switchSafetyMemberFilter('PARENT')">🐶🍀 엄마·아빠 (2인)</button>
+      </div>
 
       <!-- 아이들 위치 카드 목록 -->
       <div class="safety-children-cards" id="safetyChildrenList">
@@ -661,15 +668,14 @@
         </div>
 
         <div style="background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 12px; padding: 11px;">
-          <div style="font-weight: 800; font-size: 13px; color: #1e3a8a; margin-bottom: 5px;">⚡ 3단계: 아이폰 '단축어' 무인 백그라운드 자동화 (팝업 0회)</div>
+          <div style="font-weight: 800; font-size: 13px; color: #1e3a8a; margin-bottom: 5px;">⚡ 3단계: 아이폰 '단축어' 초간편 무인 자동화 (원라인 GET URL)</div>
           <div style="font-size: 11.5px; color: #1e40af; line-height: 1.55; margin-bottom: 8px;">
-            아이폰 기본 <strong>[단축어 앱] ➔ [자동화] ➔ [+] ➔ [특정 시간 / 도착 / 출발 / 메시지 수신]</strong> 선택 (<strong>'즉시 실행'</strong> 체크) 후 아래 3개 동작만 추가하면 앱을 닫아도 무인으로 위치가 기록됩니다:<br>
-            ① <strong>현재 위치 가져오기</strong> · ② <strong>배터리 잔량 가져오기</strong><br>
-            ③ <strong>URL의 콘텐츠 가져오기</strong> (방식: <code>POST</code>, 요청 본문: <code>JSON</code>)<br>
-            &nbsp;&nbsp;• <code>key</code>: 아래 자녀 전용 키 · <code>latitude</code>: 현재 위치의 위도 · <code>longitude</code>: 현재 위치의 경도 · <code>battery</code>: 배터리 잔량
+            아이폰 기본 <strong>[단축어] ➔ [자동화] ➔ [+] ➔ [특정 시간 / 도착 / 출발]</strong> ('즉시 실행' 체크) 후 <strong>단 2개 동작</strong>만 추가하면 JSON 설정 없이 무인으로 위치가 기록됩니다:<br>
+            ① <strong>현재 위치 가져오기</strong><br>
+            ② <strong>URL의 콘텐츠 가져오기</strong> (방식: <code>GET</code>) ➔ 아래 <strong>[📋 원라인 GET URL 복사]</strong> 붙여넣고 <code>[현재위치위도]</code>·<code>[현재위치경도]</code> 자리에 ①의 위도/경도 변수 삽입!
           </div>
           <div id="shortcutConfigContainer" style="display: flex; flex-direction: column; gap: 6px;">
-            <div style="font-size: 11px; color: #64748b;">로그인 후 자녀별 전용 단축어 키가 표시됩니다.</div>
+            <div style="font-size: 11px; color: #64748b;">로그인 후 가족별 전용 단축어 URL/키가 표시됩니다.</div>
           </div>
         </div>
       </div>
@@ -938,7 +944,7 @@
     <span class="zoom-reset-btn" title="기본 크기로 복귀">✕ 리셋</span>
   </div>
 
-  <script src="/static/js/core.js?v=1.9.0"></script>
-  <script src="/static/app.js?v=1.9.0"></script>
+  <script src="/static/js/core.js?v=2.0.0"></script>
+  <script src="/static/app.js?v=2.0.0"></script>
 </body>
 </html>

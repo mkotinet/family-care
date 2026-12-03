@@ -26,6 +26,7 @@ from backend.services.location import (
     get_shortcut_configs,
     rotate_shortcut_key,
     verify_shortcut_key,
+    pop_pending_ping,
     request_child_ping,
     reverse_geocode,
 )
@@ -181,15 +182,21 @@ async def serve_favicon():
 
 @app.post("/api/auth/heartbeat")
 async def api_auth_heartbeat(payload: dict = Body(None), authorization: str = Header(None)):
-    """클라이언트 화면 실행 중 실시간 접속 세션 유지 하트비트"""
+    """클라이언트 화면 실행 중 실시간 접속 세션 유지 하트비트 + 대기 중 위치 요청 전달"""
     token = (authorization or "").replace("Bearer ", "").strip()
     if not token and payload:
         token = payload.get("token", "")
     device_info = payload.get("device_info") if payload else None
     success = await touch_user_heartbeat(token, device_info)
+    pending_ping = None
+    if token:
+        user = await get_user_by_token(token)
+        if user:
+            pending_ping = pop_pending_ping(user["username"])
     return {
         "success": success,
         "is_online": True,
+        "pending_ping": pending_ping,
         "time": datetime.now(KST).isoformat()
     }
 
@@ -235,9 +242,12 @@ async def get_app_init(authorization: str = Header(None)):
     now_kst = datetime.now(KST)
 
     current_user = None
+    pending_ping = None
     if authorization:
         token = authorization.replace("Bearer ", "").strip()
         current_user = await get_user_by_token(token)
+        if current_user:
+            pending_ping = pop_pending_ping(current_user["username"])
 
     return {
         "app_title": APP_TITLE,
@@ -245,6 +255,7 @@ async def get_app_init(authorization: str = Header(None)):
         "default_location": DEFAULT_LOCATION,
         "family_members": members,
         "current_user": current_user,
+        "pending_ping": pending_ping,
         "kakao_js_key": KAKAO_JS_API_KEY,
         "has_kakao_rest_key": bool(KAKAO_REST_API_KEY),
         "server_time": now_kst.isoformat(),
@@ -320,9 +331,7 @@ async def api_location_status(payload: dict = Body(...), user: dict = Depends(re
 
 @app.get("/api/location/history")
 async def api_location_history(username: str = Query(...), limit: int = Query(50), user: dict = Depends(require_auth)):
-    """자녀 최근 이동 동선 타임라인 조회 (부모: 전체 자녀 조회 가능, 자녀: 본인만)"""
-    if user.get("role_type") != "PARENT" and username != user["username"]:
-        raise HTTPException(status_code=403, detail="다른 구성원의 이동 동선은 부모 계정에서만 조회할 수 있습니다.")
+    """가족 구성원 최근 이동 동선 타임라인 조회 (로그인 가족 4인 상호 조회 가능)"""
     items = await get_location_history(username, limit=limit)
     return {"username": username, "count": len(items), "items": items}
 
@@ -341,33 +350,37 @@ async def api_location_shortcut_rotate(request: Request, payload: dict = Body(..
     write_audit_log(user["username"], "SHORTCUT_KEY_ROTATE", "SUCCESS", f"target={target_user}", _extract_client_ip(request), request.headers.get("user-agent", ""))
     return res
 
-@app.post("/api/location/shortcut-webhook")
+@app.api_route("/api/location/shortcut-webhook", methods=["GET", "POST"])
 async def api_location_shortcut_webhook(
     request: Request,
-    payload: dict = Body(default={}),
+    payload: dict = Body(default=None),
     x_shortcut_key: str = Header(None, alias="X-Shortcut-Key"),
     key: str = Query(None),
+    lat: float = Query(None),
+    lon: float = Query(None),
+    bat: str = Query(None),
+    acc: float = Query(None),
 ):
     """
-    아이폰 내장 [단축어(Shortcuts) > 자동화] 무인 백그라운드 GPS 수신 웹훅
-    (앱 미실행·화면 잠금 상태에서도 추적 팝업 0회로 자동 위치 보고)
+    아이폰 [단축어] / 갤럭시 [루틴] 무인 백그라운드 GPS 수신 웹훅 (초간편 GET & POST 동시 지원)
     """
-    api_key = x_shortcut_key or payload.get("key") or payload.get("api_key") or key or ""
+    body = payload if isinstance(payload, dict) else {}
+    api_key = x_shortcut_key or body.get("key") or body.get("api_key") or key or ""
     username = verify_shortcut_key(api_key)
     if not username:
         raise HTTPException(status_code=401, detail="유효하지 않은 단축어 키입니다.")
 
-    raw_lat = payload.get("latitude") if payload.get("latitude") is not None else payload.get("lat")
-    raw_lon = payload.get("longitude") if payload.get("longitude") is not None else payload.get("lon")
+    raw_lat = lat if lat is not None else (body.get("latitude") if body.get("latitude") is not None else body.get("lat"))
+    raw_lon = lon if lon is not None else (body.get("longitude") if body.get("longitude") is not None else body.get("lon"))
     if raw_lat is None or raw_lon is None:
-        raise HTTPException(status_code=400, detail="latitude, longitude 값이 필요합니다.")
+        raise HTTPException(status_code=400, detail="lat, lon 좌표 값이 필요합니다.")
     try:
-        lat = float(str(raw_lat).strip())
-        lon = float(str(raw_lon).strip())
+        f_lat = float(str(raw_lat).strip())
+        f_lon = float(str(raw_lon).strip())
     except Exception:
         raise HTTPException(status_code=400, detail="좌표 형식이 올바르지 않습니다.")
 
-    raw_bat = payload.get("battery_level") if payload.get("battery_level") is not None else payload.get("battery")
+    raw_bat = bat if bat is not None else (body.get("battery_level") if body.get("battery_level") is not None else body.get("battery"))
     battery = 85
     if raw_bat is not None and str(raw_bat).strip() != "":
         try:
@@ -376,18 +389,12 @@ async def api_location_shortcut_webhook(
         except Exception:
             battery = 85
 
-    accuracy = 15.0
-    if payload.get("accuracy") is not None:
-        try:
-            accuracy = float(payload.get("accuracy"))
-        except Exception:
-            pass
-
+    accuracy = float(acc) if acc is not None else float(body.get("accuracy") or 15.0)
     res = await update_user_location(
-        username, lat, lon, accuracy=accuracy, battery=battery,
+        username, f_lat, f_lon, accuracy=accuracy, battery=battery,
         is_moving=False, is_manual=False, source="IOS_SHORTCUT", gps_permission="GRANTED"
     )
-    write_audit_log(username, "IOS_SHORTCUT_LOCATION", "SUCCESS", f"landmark={res.get('landmark')}, bat={battery}%", _extract_client_ip(request), request.headers.get("user-agent", ""))
+    write_audit_log(username, "SHORTCUT_LOCATION", "SUCCESS", f"landmark={res.get('landmark')}, bat={battery}%", _extract_client_ip(request), request.headers.get("user-agent", ""))
     return res
 
 # --- 2-1. Web Push (VAPID / iOS 16.4+ PWA APNs & Android FCM) ---
@@ -448,12 +455,12 @@ async def api_location_test_simulate(request: Request, payload: dict = Body(...)
     return res
 
 @app.post("/api/location/request-ping")
-async def api_location_request_ping(request: Request, payload: dict = Body(...), parent: dict = Depends(require_parent)):
-    """자녀에게 실시간 위치 전송 요청 톡 발송 (부모 전용)"""
-    child_username = payload.get("child_username", "도비사랑녀")
-    requester = parent.get("role_title") or parent.get("name") or "아빠"
-    res = await request_child_ping(child_username, requester)
-    write_audit_log(parent["username"], "LOCATION_PING_REQUEST", "SUCCESS", f"target={child_username}", _extract_client_ip(request), request.headers.get("user-agent", ""))
+async def api_location_request_ping(request: Request, payload: dict = Body(...), user: dict = Depends(require_auth)):
+    """가족 구성원에게 실시간 위치 전송 요청 (잠금화면 Web Push + 대기 큐 + 가족톡)"""
+    target_username = payload.get("child_username") or payload.get("target_username") or "도비사랑녀"
+    requester = user.get("role_title") or user.get("name") or user["username"]
+    res = await request_child_ping(target_username, requester, sender_username=user["username"])
+    write_audit_log(user["username"], "LOCATION_PING_REQUEST", "SUCCESS", f"target={target_username}, push_sent={res.get('push_sent', 0)}", _extract_client_ip(request), request.headers.get("user-agent", ""))
     return res
 
 @app.get("/api/location/reverse-geocode")

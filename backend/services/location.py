@@ -267,6 +267,8 @@ async def update_user_location(
         )
         """, (username, username))
 
+    cursor.execute("DELETE FROM pending_pings WHERE target_username = ?", (username,))
+
     conn.commit()
     conn.close()
     return {
@@ -307,28 +309,31 @@ async def get_location_history(username: str, limit: int = 50) -> list:
     return rows
 
 async def get_shortcut_configs(requester_user: dict) -> list:
-    """아이폰 단축어 무인 백그라운드 자동화용 웹훅 키 목록 조회 (부모: 딸 2명 전체, 자녀: 본인)"""
+    """가족 무인 백그라운드 자동화용 웹훅 키 목록 조회 (부모: 가족 4인 전체, 자녀: 본인)"""
     conn = get_db_connection()
-    cursor = conn.cursor()
-    if requester_user.get("role_type") == "PARENT":
-        cursor.execute("""
-        SELECT u.username, u.name, u.role_title, u.avatar, s.api_key, s.created_at, s.last_used_at
-        FROM users u
-        LEFT JOIN shortcut_keys s ON u.username = s.username
-        WHERE u.role_type = 'CHILD'
-        ORDER BY u.id ASC
-        """)
-    else:
-        cursor.execute("""
-        SELECT u.username, u.name, u.role_title, u.avatar, s.api_key, s.created_at, s.last_used_at
-        FROM users u
-        LEFT JOIN shortcut_keys s ON u.username = s.username
-        WHERE u.username = ?
-        """, (requester_user["username"],))
-    rows = [dict(r) for r in cursor.fetchall()]
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        if requester_user.get("role_type") == "PARENT":
+            cursor.execute("""
+            SELECT u.username, u.name, u.role_title, u.role_type, u.avatar, s.api_key, s.created_at, s.last_used_at
+            FROM users u
+            LEFT JOIN shortcut_keys s ON u.username = s.username
+            ORDER BY CASE WHEN u.role_type = 'CHILD' THEN 0 ELSE 1 END, u.id ASC
+            """)
+        else:
+            cursor.execute("""
+            SELECT u.username, u.name, u.role_title, u.role_type, u.avatar, s.api_key, s.created_at, s.last_used_at
+            FROM users u
+            LEFT JOIN shortcut_keys s ON u.username = s.username
+            WHERE u.username = ?
+            """, (requester_user["username"],))
+        rows = [dict(r) for r in cursor.fetchall()]
+    finally:
+        conn.close()
+    base_url = "https://family.danminlove.com/api/location/shortcut-webhook"
     for r in rows:
-        r["webhook_url"] = "https://family.danminlove.com/api/location/shortcut-webhook"
+        r["webhook_url"] = base_url
+        r["quick_get_template"] = f"{base_url}?key={r.get('api_key', '')}&lat=[현재위치위도]&lon=[현재위치경도]&bat=[배터리잔량]"
     return rows
 
 async def rotate_shortcut_key(username: str) -> dict:
@@ -363,6 +368,43 @@ def verify_shortcut_key(api_key: str):
     conn.commit()
     conn.close()
     return username
+
+def set_pending_ping(target_username: str, requester_name: str):
+    if not target_username:
+        return
+    now_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_db_connection()
+    try:
+        conn.execute("""
+        INSERT INTO pending_pings (target_username, requester_name, requested_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(target_username) DO UPDATE SET
+            requester_name = excluded.requester_name,
+            requested_at = excluded.requested_at
+        """, (target_username, requester_name or "가족", now_kst))
+        conn.commit()
+    finally:
+        conn.close()
+
+def pop_pending_ping(username: str):
+    """대상 유저가 앱을 열거나 하트비트를 보낼 때 최근 2시간 이내 대기 중인 위치 요청이 있으면 1회 반환 후 소거"""
+    if not username:
+        return None
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT requester_name, requested_at FROM pending_pings WHERE target_username = ?", (username,))
+        row = cur.fetchone()
+        if not row:
+            return None
+        cur.execute("DELETE FROM pending_pings WHERE target_username = ?", (username,))
+        conn.commit()
+        req_dt = _parse_kst_dt(row["requested_at"])
+        if req_dt and (datetime.now(KST) - req_dt).total_seconds() <= 7200:
+            return {"requester_name": row["requester_name"], "requested_at": row["requested_at"]}
+        return None
+    finally:
+        conn.close()
 
 async def get_family_locations():
     """
@@ -427,7 +469,8 @@ async def get_family_locations():
                     login_desc = tok_dt.strftime("%m월 %d일 접속")
 
         # 2. 위치 및 GPS 신선도 정밀 판별 (오래된 과거 좌표를 '실시간 확인'으로 오표기하지 않음!)
-        has_real_gps = bool(r["updated_at"] and r["latitude"] is not None and r["longitude"] is not None)
+        is_initial_seed = bool(r["updated_at"] and str(r["updated_at"]).startswith("2026-11-21T") and int(r.get("history_count") or 0) == 0)
+        has_real_gps = bool(r["updated_at"] and r["latitude"] is not None and r["longitude"] is not None and not is_initial_seed)
         gps_permission = (r.get("gps_permission") or "UNKNOWN").upper()
         loc_source = (r.get("source") or "WEB_GPS").upper()
         push_sub_count = int(r.get("push_sub_count") or 0)
@@ -436,15 +479,17 @@ async def get_family_locations():
 
         source_labels = {
             "WEB_GPS": "웹앱 GPS",
-            "IOS_SHORTCUT": "⚡ 아이폰 자동단축어",
-            "PING_REPLY": "📲 긴급요청 회신",
-            "MANUAL": "📌 부모 수동지정",
+            "IOS_SHORTCUT": "⚡ 자동단축어",
+            "PING_REPLY": "📲 요청회신",
+            "MANUAL": "📌 수동지정",
         }
         source_label = source_labels.get(loc_source, "GPS")
 
         default_child_coords = {
             "도비사랑녀": {"lat": round(DEFAULT_LOCATION["lat"] + 0.00025, 6), "lon": round(DEFAULT_LOCATION["lon"] + 0.00030, 6)},
-            "미니미니채": {"lat": round(DEFAULT_LOCATION["lat"] - 0.00025, 6), "lon": round(DEFAULT_LOCATION["lon"] - 0.00030, 6)}
+            "미니미니채": {"lat": round(DEFAULT_LOCATION["lat"] - 0.00025, 6), "lon": round(DEFAULT_LOCATION["lon"] - 0.00030, 6)},
+            "미니미니": {"lat": round(DEFAULT_LOCATION["lat"] + 0.00025, 6), "lon": round(DEFAULT_LOCATION["lon"] - 0.00030, 6)},
+            "Ljh": {"lat": round(DEFAULT_LOCATION["lat"] - 0.00025, 6), "lon": round(DEFAULT_LOCATION["lon"] + 0.00030, 6)},
         }
 
         freshness_status = "DISCONNECTED"
@@ -487,7 +532,7 @@ async def get_family_locations():
                 time_diff_desc = r["updated_at"]
 
             if gps_permission == "DENIED":
-                status_badge = "⚠️ 아이폰 위치 권한 꺼짐 (설정 필요)"
+                status_badge = "⚠️ 위치 권한 꺼짐 (브라우저 설정 필요)"
             elif is_manual:
                 status_badge = f"📌 부모 수동지정 ({target_landmark})"
             elif freshness_status == "LIVE":
@@ -508,7 +553,7 @@ async def get_family_locations():
             target_address = "위치 미수신 (기본 거점 표시)"
             target_landmark = "실시간 GPS 미수신"
             if gps_permission == "DENIED":
-                status_badge = "⚠️ 아이폰 위치 권한 꺼짐 (설정 필요)"
+                status_badge = "⚠️ 위치 권한 꺼짐 (브라우저 설정 필요)"
             else:
                 status_badge = "🔴 위치 미수신 (앱 실행/설정 필요)"
 
@@ -556,23 +601,27 @@ async def get_family_locations():
             parents.append(item)
 
     return {
+        "members": children + parents,
         "children": children,
         "parents": parents,
         "safe_zones": SAFE_ZONES
     }
 
-async def request_child_ping(child_username: str, requester_name: str = "아빠"):
+async def request_child_ping(child_username: str, requester_name: str = "가족", sender_username: str = None):
     """
-    자녀에게 긴급 실시간 위치 확인 요청 발송:
-    1) 가족 채팅방 알림 메시지 기록
-    2) 등록된 아이폰/안드로이드 Web Push(APNs/FCM)로 잠금화면 즉시 푸시 발송 (터치 1번으로 자동 위치 회신!)
+    가족 구성원에게 긴급 실시간 위치 확인 요청 발송:
+    1) 대기 큐(pending_pings) 등록 -> 앱 실행/하트비트 시 자동 위치 응답
+    2) 가족 채팅방 알림 메시지 기록
+    3) 등록된 아이폰/안드로이드 Web Push(APNs/FCM)로 잠금화면 즉시 푸시 발송 (터치 1번으로 자동 위치 회신!)
     """
     from backend.services.chat import send_message
-    sender_username = "Ljh" if "엄마" in (requester_name or "") or requester_name == "Ljh" else "미니미니"
-    msg_text = f"🚨 [긴급 위치 확인 요청] {requester_name}님이 {child_username}의 현재 위치를 확인하고 싶어해요. 알림을 터치하거나 [📍 지금 내 위치 보내기]를 눌러 알려주세요!"
+    set_pending_ping(child_username, requester_name)
+
+    eff_sender = sender_username or ("Ljh" if "엄마" in (requester_name or "") or requester_name == "Ljh" else "미니미니")
+    msg_text = f"🚨 [긴급 위치 확인 요청] {requester_name}님이 {child_username}의 현재 위치를 확인하고 싶어해요. 알림을 터치하거나 [📍 지금 가족에게 내 위치 공유]를 눌러 알려주세요!"
     await send_message(
         room_id="family_all",
-        sender_username=sender_username,
+        sender_username=eff_sender,
         text=msg_text,
         msg_type="TEXT",
         skip_push=True,
@@ -581,18 +630,18 @@ async def request_child_ping(child_username: str, requester_name: str = "아빠"
     push_res = await send_web_push_to_user(
         child_username,
         title=f"🚨 {requester_name}님의 긴급 위치 확인 요청",
-        body="이 알림을 1번만 터치하면 현재 위치가 부모님께 자동 전송됩니다! 📍",
+        body="이 알림을 1번만 터치하면 현재 위치가 가족에게 자동 전송됩니다! 📍",
         url="/?pwa=1&auto_ping=1&from_push=1",
         tag=f"urgent-ping-{child_username}",
         urgency="high",
     )
 
     if push_res.get("sent", 0) > 0:
-        feedback = f"🚨 {child_username}의 아이폰 잠금화면으로 긴급 푸시 알림({push_res['sent']}대) 및 채팅 요청을 즉시 발송했습니다!"
+        feedback = f"🚨 {child_username}의 스마트폰 잠금화면으로 긴급 푸시 알림({push_res['sent']}대) 및 채팅 요청을 즉시 발송했습니다!"
     elif push_res.get("total", 0) == 0:
-        feedback = f"📲 {child_username}에게 채팅 요청을 보냈습니다. (※ 아직 자녀 폰에서 '🔔 긴급 호출 알림 켜기'가 미등록되어 잠금화면 푸시는 미발송됨)"
+        feedback = f"📲 {child_username}에게 위치 요청 및 대기 알림을 보냈습니다. (앱을 열면 자동 회신됩니다. ※ '🔔 긴급 알림 켜기' 미등록)"
     else:
-        feedback = f"📲 {child_username}에게 채팅 요청을 보냈으나 푸시 전송이 지연되었습니다."
+        feedback = f"📲 {child_username}에게 위치 요청 및 대기 알림을 보냈습니다."
 
     return {
         "success": True,

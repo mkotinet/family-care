@@ -152,19 +152,31 @@ async def get_user_by_token(token: str):
     if not token:
         return None
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    SELECT u.* FROM user_tokens t
-    JOIN users u ON t.username = u.username
-    WHERE t.token = ?
-    """, (token,))
-    row = cursor.fetchone()
-    if row:
-        # 갱신
-        now_kst = datetime.now(KST).isoformat()
-        cursor.execute("UPDATE user_tokens SET last_used_at = ? WHERE token = ?", (now_kst, token))
-        conn.commit()
-        conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT u.*, t.last_used_at AS tok_last_used FROM user_tokens t
+        JOIN users u ON t.username = u.username
+        WHERE t.token = ?
+        """, (token,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        now_dt = datetime.now(KST)
+        should_touch = True
+        try:
+            prev_str = row["tok_last_used"]
+            if prev_str:
+                prev_dt = datetime.fromisoformat(prev_str) if "T" in prev_str else datetime.strptime(prev_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+                if prev_dt.tzinfo is None:
+                    prev_dt = prev_dt.replace(tzinfo=KST)
+                if (now_dt - prev_dt).total_seconds() < 60:
+                    should_touch = False
+        except Exception:
+            should_touch = True
+        if should_touch:
+            cursor.execute("UPDATE user_tokens SET last_used_at = ? WHERE token = ?", (now_dt.isoformat(), token))
+            conn.commit()
         return {
             "id": row["id"],
             "username": row["username"],
@@ -175,8 +187,8 @@ async def get_user_by_token(token: str):
             "avatar_color": row["avatar_color"],
             "grade": row["grade"]
         }
-    conn.close()
-    return None
+    finally:
+        conn.close()
 
 async def touch_user_heartbeat(token: str, device_info: str = None):
     """클라이언트 앱 실행 중 세션 유지 하트비트 갱신"""

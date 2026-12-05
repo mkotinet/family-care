@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=4.0, user-scalable=yes, viewport-fit=cover">
   <title>우리가족챙기기 - 데일리 라이프 비서</title>
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="stylesheet" href="/static/style.css?v=2.0.0">
-  <link rel="manifest" href="/manifest.json?v=2.0.0">
+  <link rel="stylesheet" href="/static/style.css?v=2.1.0">
+  <link rel="manifest" href="/manifest.json?v=2.1.0">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icons/icon-512.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="우리가족챙기기">
-  <meta name="app-version" content="2.0.0">
+  <meta name="app-version" content="2.1.0">
 
   <!-- Leaflet 오픈스트리트맵 엔진 (카카오맵 인증/로딩 실패 시 즉시 자동 폴백 / SRI 무결성 검증 적용) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" referrerpolicy="no-referrer" />
@@ -458,12 +458,18 @@
         </div>
       </div>
 
-      <div style="margin-top: 12px; display: flex; justify-content: flex-end; gap: 8px;">
-        <button onclick="requestChildLocationRefresh()" class="btn-primary" style="padding: 10px 16px; font-size: 13px;">
-          🔄 전체 새로고침
+      <div style="margin-top: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <button onclick="toggleFamilyPlacesManager()" class="btn-secondary" style="padding: 9px 12px; font-size: 12px; font-weight: 800; background: #f0fdf4; color: #166534; border-color: #86efac;">
+          📍 안심 장소 관리 (도착/출발 알림)
         </button>
-        <button onclick="closeSafetyModal()" class="btn-secondary" style="padding: 10px 16px; font-size: 13px;">닫기</button>
+        <div style="display: flex; gap: 8px;">
+          <button onclick="requestChildLocationRefresh()" class="btn-primary" style="padding: 10px 16px; font-size: 13px;">
+            🔄 전체 새로고침
+          </button>
+          <button onclick="closeSafetyModal()" class="btn-secondary" style="padding: 10px 16px; font-size: 13px;">닫기</button>
+        </div>
       </div>
+      <div id="familyPlacesManagerBox" style="display: none; margin-top: 10px; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 12px;"></div>
     </div>
   </div>
 
@@ -944,7 +950,7 @@
     <span class="zoom-reset-btn" title="기본 크기로 복귀">✕ 리셋</span>
   </div>
 
-  <script src="/static/js/core.js?v=2.0.0"></script>
-  <script src="/static/app.js?v=2.0.0"></script>
+  <script src="/static/js/core.js?v=2.1.0"></script>
+  <script src="/static/app.js?v=2.1.0"></script>
 </body>
 </html>

@@ -393,6 +393,7 @@ async function reportChildLocationToServer(pos, opts = {}) {
         accuracy: acc,
         battery_level: batteryLevel,
         is_moving: (pos.coords.speed || 0) > 1.0,
+        speed: pos.coords.speed || 0,
         source: source
       })
     });
@@ -3866,6 +3867,7 @@ async function checkChildSafetySummary() {
   try {
     const res = await fetch("/api/location/family");
     const data = await res.json();
+    AppState._safetyZones = data.safe_zones || [];
     const allMembers = data.members || [...(data.children || []), ...(data.parents || [])];
 
     const titleEl = document.getElementById("safetyBannerTitle");
@@ -3941,6 +3943,7 @@ async function fetchFamilyLocations(isSilent = false) {
   try {
     const res = await fetch("/api/location/family");
     const data = await res.json();
+    AppState._safetyZones = data.safe_zones || [];
     const allMembers = data.members || [...(data.children || []), ...(data.parents || [])];
     const filterMode = AppState.safetyMemberFilter || "ALL";
     const children = filterMode === "ALL"
@@ -3975,8 +3978,9 @@ async function fetchFamilyLocations(isSilent = false) {
           locationBadge = '<span style="font-size: 9.5px; padding: 2px 6px; background: #fef08a; color: #854d0e; border-radius: 4px; font-weight: 800;">📌 부모 수동지정</span>';
           locationDesc = `수동 설정('${escapeHtml(c.landmark)}') · ${escapeHtml(c.time_diff_desc)} (${escapeHtml(c.updated_at)})`;
         } else if (isLive) {
+          const moveTxt = c.move_state === "DRIVING" ? `🚗 차량 이동 (${c.speed_kmh || 0}km/h)` : (c.move_state === "WALKING" ? "🚶 도보 이동" : "🛑 머무는 중");
           locationBadge = `<span style="font-size: 9.5px; padding: 2px 6px; background: #bbf7d0; color: #166534; border-radius: 4px; font-weight: 800;">🟢 ${escapeHtml(c.source_label || '실시간 GPS')}</span>`;
-          locationDesc = `수신: <b>${escapeHtml(c.time_diff_desc)}</b> (${escapeHtml(c.updated_at)}) | 🔋 ${c.battery_level ? c.battery_level + '%' : '--'} | ${c.is_moving ? '🏃 이동 중' : '🛑 정지'}`;
+          locationDesc = `수신: <b>${escapeHtml(c.time_diff_desc)}</b> (${escapeHtml(c.updated_at)}) | 🔋 ${c.battery_level ? c.battery_level + '%' : '--'} | ${moveTxt}`;
         } else if (isStale) {
           locationBadge = '<span style="font-size: 9.5px; padding: 2px 6px; background: #fde68a; color: #92400e; border-radius: 4px; font-weight: 800;">🟡 갱신 지연</span>';
           locationDesc = `마지막 확인: <b>${escapeHtml(c.time_diff_desc)}</b> (${escapeHtml(c.updated_at)}) | 🔋 ${c.battery_level ? c.battery_level + '%' : '--'} — 아래 [🚨 긴급 위치 요청]으로 즉시 확인할 수 있습니다.`;
@@ -4143,13 +4147,22 @@ function initLeafletSafetyMap(container, children) {
     .addTo(map)
     .bindPopup('<b>🏡 우리 집</b><br>평내유진마젤란 안심 거점');
 
-  // 안심존 원형 반경 (250m)
-  L.circle([homeLat, homeLon], {
-    radius: 250,
-    color: '#10b981',
-    fillColor: '#10b981',
-    fillOpacity: 0.15
-  }).addTo(map).bindPopup('🛡️ 유진마젤란 안심 구역 (반경 250m)');
+  // 안심존 원형 반경 (Life360 등록 장소 전체 시각화)
+  const zones = (AppState._safetyZones && AppState._safetyZones.length > 0)
+    ? AppState._safetyZones
+    : [{ name: "집 (평내마젤란21)", icon: "🏡", latitude: homeLat, longitude: homeLon, radius: 250 }];
+  zones.forEach(z => {
+    const zLat = Number(z.latitude || z.lat);
+    const zLon = Number(z.longitude || z.lon);
+    const zRad = Number(z.radius || 250);
+    if (!zLat || !zLon) return;
+    L.circle([zLat, zLon], {
+      radius: zRad,
+      color: '#10b981',
+      fillColor: '#10b981',
+      fillOpacity: 0.12
+    }).addTo(map).bindPopup(`${escapeHtml(z.icon || '📍')} <b>${escapeHtml(z.name)}</b> (반경 ${zRad}m)`);
+  });
 
   // 2. 가족 4인 전체 마커 렌더링 (동일 위치 겹침 방지 미세 분산 오프셋 적용)
   const boundsPoints = [[homeLat, homeLon]];
@@ -4227,16 +4240,25 @@ function initKakaoSafetyMap(container, children) {
     map: AppState.kakaoSafetyMap
   });
 
-  // 집 안심 구역 원 (반경 250m)
-  new kakao.maps.Circle({
-    center: new kakao.maps.LatLng(centerLat, centerLon),
-    radius: 250,
-    strokeWeight: 2,
-    strokeColor: '#10b981',
-    strokeOpacity: 0.8,
-    fillColor: '#10b981',
-    fillOpacity: 0.15,
-    map: AppState.kakaoSafetyMap
+  // Life360 등록 안심 구역 원형 반경 전체 표시
+  const zones = (AppState._safetyZones && AppState._safetyZones.length > 0)
+    ? AppState._safetyZones
+    : [{ latitude: centerLat, longitude: centerLon, radius: 250 }];
+  zones.forEach(z => {
+    const zLat = Number(z.latitude || z.lat);
+    const zLon = Number(z.longitude || z.lon);
+    const zRad = Number(z.radius || 250);
+    if (!zLat || !zLon) return;
+    new kakao.maps.Circle({
+      center: new kakao.maps.LatLng(zLat, zLon),
+      radius: zRad,
+      strokeWeight: 2,
+      strokeColor: '#10b981',
+      strokeOpacity: 0.8,
+      fillColor: '#10b981',
+      fillOpacity: 0.12,
+      map: AppState.kakaoSafetyMap
+    });
   });
 
   // 2. 가족 4인 실시간/안심 핀 전체 표출 및 겹침 방지 미세 분산 오프셋 적용
@@ -4465,9 +4487,85 @@ function renderTrailOnSafetyMap(items, username) {
 }
 
 function requestChildLocationRefresh() {
-  showToastNotice("🔄 아이들 최신 위치 정보를 다시 조회합니다...");
+  showToastNotice("🔄 가족 4인 최신 위치 정보를 다시 조회합니다...");
   openSafetyModal();
 }
+
+// Life360 스타일 가족 안심 장소(Places) 관리 UI (도착/출발 자동 알림 구역)
+async function toggleFamilyPlacesManager() {
+  const box = document.getElementById("familyPlacesManagerBox");
+  if (!box) return;
+  if (box.style.display === "block") {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "block";
+  await renderFamilyPlacesManager();
+}
+window.toggleFamilyPlacesManager = toggleFamilyPlacesManager;
+
+async function renderFamilyPlacesManager() {
+  const box = document.getElementById("familyPlacesManagerBox");
+  if (!box) return;
+  try {
+    const res = await fetch("/api/location/places");
+    const data = await res.json();
+    const items = data.items || [];
+    box.innerHTML = `
+      <div style="font-size: 12.5px; font-weight: 800; color: #0f172a; margin-bottom: 8px;">📍 가족 안심 장소 (진입·이탈 시 자동 알림)</div>
+      <div style="display: flex; gap: 6px; margin-bottom: 10px;">
+        <input type="text" id="inputNewFamilyPlaceName" placeholder="새 장소명 (예: 첫째 학원, 엄마 회사)" style="flex: 1; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px;">
+        <button onclick="addCurrentAsFamilyPlace()" style="border: none; background: #10b981; color: white; border-radius: 8px; padding: 7px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer;">+ 현재 위치 등록</button>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow-y: auto;">
+        ${items.map(p => `
+          <div style="display: flex; justify-content: space-between; align-items: center; background: white; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 10px; font-size: 11.5px;">
+            <span>${escapeHtml(p.icon || '📍')} <strong>${escapeHtml(p.name)}</strong> <span style="color:#64748b; font-size:10.5px;">(반경 ${p.radius}m)</span></span>
+            ${p.id > 1 ? `<button onclick="removeFamilyPlace(${p.id})" style="border:none; background:#fee2e2; color:#b91c1c; border-radius:6px; padding:2px 7px; font-size:10.5px; font-weight:700; cursor:pointer;">삭제</button>` : '<span style="font-size:10px; color:#15803d; font-weight:700;">기본</span>'}
+          </div>
+        `).join("")}
+      </div>
+    `;
+  } catch (e) {
+    box.innerHTML = `<div style="font-size: 11.5px; color: #dc2626;">안심 장소 목록을 불러오지 못했습니다.</div>`;
+  }
+}
+
+async function addCurrentAsFamilyPlace() {
+  const inp = document.getElementById("inputNewFamilyPlaceName");
+  const name = inp ? inp.value.trim() : "";
+  if (!name) {
+    showToastNotice("등록할 장소 이름을 입력해 주세요.");
+    return;
+  }
+  const lat = (AppState.location && AppState.location.lat) || AppState.homeLocation.lat;
+  const lon = (AppState.location && AppState.location.lon) || AppState.homeLocation.lon;
+  try {
+    const res = await fetch("/api/location/places", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, latitude: lat, longitude: lon, radius: 250, icon: "📍" })
+    });
+    if (res.ok) {
+      showToastNotice(`📍 '${name}' 안심 장소가 등록되었습니다!`);
+      await renderFamilyPlacesManager();
+      await fetchFamilyLocations(true);
+    }
+  } catch (e) {}
+}
+window.addCurrentAsFamilyPlace = addCurrentAsFamilyPlace;
+
+async function removeFamilyPlace(placeId) {
+  try {
+    const res = await fetch(`/api/location/places/${placeId}`, { method: "DELETE" });
+    if (res.ok) {
+      showToastNotice("안심 장소가 삭제되었습니다.");
+      await renderFamilyPlacesManager();
+      await fetchFamilyLocations(true);
+    }
+  } catch (e) {}
+}
+window.removeFamilyPlace = removeFamilyPlace;
 
 // 화면 복귀/타이머 시 스로틀 기반 단일 가족 위치 동기화 (중복 호출·권한 거부 루프 차단)
 async function triggerThrottledChildSync() {

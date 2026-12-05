@@ -138,11 +138,26 @@ def init_db():
         "is_manual INTEGER DEFAULT 0",
         "source TEXT DEFAULT 'WEB_GPS'",
         "gps_permission TEXT DEFAULT 'UNKNOWN'",
+        "speed REAL DEFAULT 0.0",
     ]:
         try:
             cursor.execute(f"ALTER TABLE user_locations ADD COLUMN {col_def}")
         except Exception:
             pass
+
+    # 3-5. Life360 스타일 가족 안심 장소(Places) 지오펜스 테이블
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS family_places (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        icon TEXT DEFAULT '📍',
+        latitude REAL NOT NULL,
+        longitude REAL NOT NULL,
+        radius INTEGER DEFAULT 250,
+        created_by TEXT,
+        created_at TEXT NOT NULL
+    )
+    """)
 
     # 3-1. 자녀/가족 이동 동선 이력 테이블 (연락 두절 시 최근 이동 경로 확인용, 계정당 최신 300건 자동 유지)
     cursor.execute("""
@@ -347,6 +362,21 @@ def init_db():
         VALUES ('family_all', 'FAMILY_ALL', '미니미니', '아빠', '🐶', '우리가족챙기기 실시간 패밀리 톡방이 열렸어요! 모두 환영해요 🌿', 1, ?)
         """, (now_kst,))
 
+    # 기본 Life360 가족 안심 장소(Places) 시딩
+    cursor.execute("SELECT COUNT(*) FROM family_places")
+    if cursor.fetchone()[0] == 0:
+        default_places = [
+            ("집 (평내마젤란21)", "🏡", 37.643421, 127.236018, 250),
+            ("평내초등학교 & 병설유치원", "🏫", 37.646123, 127.234512, 250),
+            ("평내호평역 & 학원가", "🚇", 37.653412, 127.244123, 350),
+            ("평내도서관 & 주민센터", "📖", 37.641203, 127.228945, 200),
+        ]
+        for pname, picon, plat, plon, prad in default_places:
+            cursor.execute("""
+            INSERT INTO family_places (name, icon, latitude, longitude, radius, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, 'system', ?)
+            """, (pname, picon, plat, plon, prad, now_kst))
+
     conn.commit()
     conn.close()
 
@@ -385,6 +415,21 @@ def set_cached_data(cache_key: str, data: dict, ttl_seconds: int = 300):
         cursor.execute("DELETE FROM user_tokens WHERE last_used_at < ?", (cutoff_tok,))
         _LAST_CACHE_GC_TS = now_mono
 
+    # 기본 Life360 가족 안심 장소(Places) 시딩
+    cursor.execute("SELECT COUNT(*) FROM family_places")
+    if cursor.fetchone()[0] == 0:
+        default_places = [
+            ("집 (평내마젤란21)", "🏡", 37.643421, 127.236018, 250),
+            ("평내초등학교 & 병설유치원", "🏫", 37.646123, 127.234512, 250),
+            ("평내호평역 & 학원가", "🚇", 37.653412, 127.244123, 350),
+            ("평내도서관 & 주민센터", "📖", 37.641203, 127.228945, 200),
+        ]
+        for pname, picon, plat, plon, prad in default_places:
+            cursor.execute("""
+            INSERT INTO family_places (name, icon, latitude, longitude, radius, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, 'system', ?)
+            """, (pname, picon, plat, plon, prad, now_kst))
+
     conn.commit()
     conn.close()
 
@@ -392,6 +437,21 @@ def delete_cached_data(cache_key_prefix: str):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM api_cache WHERE cache_key LIKE ?", (f"{cache_key_prefix}%",))
+    # 기본 Life360 가족 안심 장소(Places) 시딩
+    cursor.execute("SELECT COUNT(*) FROM family_places")
+    if cursor.fetchone()[0] == 0:
+        default_places = [
+            ("집 (평내마젤란21)", "🏡", 37.643421, 127.236018, 250),
+            ("평내초등학교 & 병설유치원", "🏫", 37.646123, 127.234512, 250),
+            ("평내호평역 & 학원가", "🚇", 37.653412, 127.244123, 350),
+            ("평내도서관 & 주민센터", "📖", 37.641203, 127.228945, 200),
+        ]
+        for pname, picon, plat, plon, prad in default_places:
+            cursor.execute("""
+            INSERT INTO family_places (name, icon, latitude, longitude, radius, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, 'system', ?)
+            """, (pname, picon, plat, plon, prad, now_kst))
+
     conn.commit()
     conn.close()
 

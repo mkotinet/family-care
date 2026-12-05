@@ -29,6 +29,9 @@ from backend.services.location import (
     pop_pending_ping,
     request_child_ping,
     reverse_geocode,
+    get_family_places_list,
+    add_family_place,
+    delete_family_place,
 )
 from backend.services.push import (
     get_vapid_public_key,
@@ -313,13 +316,14 @@ async def api_location_update(payload: dict = Body(...), user: dict = Depends(re
     accuracy = float(payload.get("accuracy", 10.0))
     battery = int(payload.get("battery_level", 100))
     is_moving = bool(payload.get("is_moving", False))
+    speed = float(payload.get("speed") or 0.0)
     source = str(payload.get("source") or "WEB_GPS").upper()
     if source not in ("WEB_GPS", "PING_REPLY"):
         source = "WEB_GPS"
 
     res = await update_user_location(
         requested_username, lat, lon, accuracy, battery, is_moving,
-        is_manual=False, source=source, gps_permission="GRANTED"
+        is_manual=False, source=source, gps_permission="GRANTED", speed=speed
     )
     return res
 
@@ -475,6 +479,31 @@ async def api_location_family(user: dict = Depends(require_auth)):
     """로그인 가족 전용 실시간 위치 조회"""
     data = await get_family_locations()
     return data
+
+@app.get("/api/location/places")
+async def api_location_places_list(user: dict = Depends(require_auth)):
+    """Life360 스타일 가족 안심 장소(Places) 목록 조회"""
+    return {"items": get_family_places_list()}
+
+@app.post("/api/location/places")
+async def api_location_places_add(payload: dict = Body(...), user: dict = Depends(require_auth)):
+    """Life360 스타일 가족 안심 장소(Places) 등록"""
+    name = (payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="장소 이름을 입력해 주세요.")
+    lat = float(payload.get("latitude", DEFAULT_LOCATION["lat"]))
+    lon = float(payload.get("longitude", DEFAULT_LOCATION["lon"]))
+    radius = int(payload.get("radius", 250))
+    icon = payload.get("icon", "📍")
+    return add_family_place(name, lat, lon, radius=radius, icon=icon, created_by=user["username"])
+
+@app.delete("/api/location/places/{place_id}")
+async def api_location_places_delete(place_id: int, user: dict = Depends(require_auth)):
+    """Life360 스타일 가족 안심 장소(Places) 삭제 (기본 집 거점 보호)"""
+    ok = delete_family_place(place_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail="기본 집 거점은 삭제할 수 없거나 존재하지 않는 장소입니다.")
+    return {"success": True}
 
 # --- 3. 실시간 가족 채팅방 (인증 보호 및 발신자 사칭 차단) ---
 @app.get("/api/chat/rooms")

@@ -6,9 +6,62 @@ from backend.config import KAKAO_REST_API_KEY, TIMEZONE, DEFAULT_LOCATION
 from backend.database import get_db_connection, get_cached_data, set_cached_data
 from backend.coords import haversine_distance
 from backend.http_client import async_http_get_json
-from backend.services.push import send_web_push_to_user
+from backend.services.push import send_web_push_to_user, send_web_push_to_users
 
 KST = zoneinfo.ZoneInfo(TIMEZONE)
+
+def get_family_places_list() -> list:
+    """Life360 스타일 가족 안심 장소(Places) 목록 조회"""
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT id, name, icon, latitude, longitude, radius, created_by, created_at FROM family_places ORDER BY id ASC").fetchall()
+        if rows:
+            return [dict(r) for r in rows]
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    return [
+        {"id": 1, "name": "집 (평내마젤란21)", "icon": "🏡", "latitude": DEFAULT_LOCATION["lat"], "longitude": DEFAULT_LOCATION["lon"], "radius": 250},
+    ]
+
+def add_family_place(name: str, lat: float, lon: float, radius: int = 250, icon: str = "📍", created_by: str = "") -> dict:
+    now_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
+    safe_radius = max(100, min(int(radius or 250), 2000))
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+        INSERT INTO family_places (name, icon, latitude, longitude, radius, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (name.strip()[:40], (icon or "📍")[:8], float(lat), float(lon), safe_radius, created_by, now_kst))
+        pid = cur.lastrowid
+        conn.commit()
+        return {"success": True, "id": pid, "name": name.strip()[:40], "icon": icon, "latitude": float(lat), "longitude": float(lon), "radius": safe_radius}
+    finally:
+        conn.close()
+
+def delete_family_place(place_id: int) -> bool:
+    if int(place_id) == 1:
+        return False
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM family_places WHERE id = ?", (int(place_id),))
+        ok = cur.rowcount > 0
+        conn.commit()
+        return ok
+    finally:
+        conn.close()
+
+def _match_place(lat: float, lon: float):
+    if lat is None or lon is None:
+        return None, None
+    for zone in get_family_places_list():
+        dist = haversine_distance(lat, lon, float(zone["latitude"]), float(zone["longitude"]))
+        if dist <= int(zone.get("radius") or 250):
+            return zone, int(dist)
+    return None, None
 
 SIDO_TO_AIRKOREA = {
     "서울특별시": "서울", "서울": "서울",
@@ -154,10 +207,9 @@ def determine_landmark(lat: float, lon: float):
     if lat is None or lon is None:
         return "위치 미확인"
 
-    for zone in SAFE_ZONES:
-        dist = haversine_distance(lat, lon, zone["lat"], zone["lon"])
-        if dist <= zone["radius"]:
-            return f"{zone['name']} 안심구역 (반경 {int(dist)}m)"
+    zone, dist = _match_place(lat, lon)
+    if zone:
+        return f"{zone['name']} 안심구역 (반경 {dist}m)"
 
     home_dist = haversine_distance(lat, lon, DEFAULT_LOCATION["lat"], DEFAULT_LOCATION["lon"])
     if home_dist < 800:
@@ -190,6 +242,7 @@ async def update_user_location(
     custom_landmark: str = None,
     source: str = "WEB_GPS",
     gps_permission: str = "GRANTED",
+    speed: float = 0.0,
 ):
     """
     자녀 스마트폰 실제 GPS / iOS 단축어 무인 웹훅 / 긴급 핑 회신 / 부모 수동 설정 기록 및 이동 동선(location_history) 적재
@@ -217,9 +270,16 @@ async def update_user_location(
         except Exception:
             pass
 
+    # 이전 장소 상태 조회 (Life360 도착/출발 자동 알림 판별용)
+    prev_row = cursor.execute("SELECT latitude, longitude, landmark FROM user_locations WHERE username = ?", (username,)).fetchone()
+    prev_zone = None
+    if prev_row and prev_row["latitude"] is not None and prev_row["longitude"] is not None:
+        prev_zone, _ = _match_place(float(prev_row["latitude"]), float(prev_row["longitude"]))
+    cur_zone, _ = _match_place(lat, lon)
+
     cursor.execute("""
-    INSERT INTO user_locations (username, latitude, longitude, accuracy, address, landmark, battery_level, is_moving, is_manual, source, gps_permission, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO user_locations (username, latitude, longitude, accuracy, address, landmark, battery_level, is_moving, is_manual, source, gps_permission, speed, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(username) DO UPDATE SET
         latitude = excluded.latitude,
         longitude = excluded.longitude,
@@ -231,8 +291,9 @@ async def update_user_location(
         is_manual = excluded.is_manual,
         source = excluded.source,
         gps_permission = excluded.gps_permission,
+        speed = excluded.speed,
         updated_at = excluded.updated_at
-    """, (username, lat, lon, accuracy, address, landmark, battery, 1 if is_moving else 0, 1 if is_manual else 0, eff_source, eff_perm, now_kst))
+    """, (username, lat, lon, accuracy, address, landmark, battery, 1 if is_moving else 0, 1 if is_manual else 0, eff_source, eff_perm, float(speed or 0.0), now_kst))
 
     # 이동 동선(location_history) 중복 억제 저장: 30m 이상 이동 또는 10분 경과 또는 단축어/핑회신/수동 이벤트
     should_record_history = eff_source in ("IOS_SHORTCUT", "PING_REPLY", "MANUAL")
@@ -271,6 +332,28 @@ async def update_user_location(
 
     conn.commit()
     conn.close()
+
+    # Life360 Place 도착/출발 자동 알림 (수동 지정이 아닌 실제 GPS/단축어 이동 시에만)
+    if not is_manual and prev_row is not None:
+        prev_name = prev_zone["name"] if prev_zone else None
+        cur_name = cur_zone["name"] if cur_zone else None
+        if prev_name != cur_name:
+            try:
+                from backend.services.chat import send_message
+                u_conn = get_db_connection()
+                u_row = u_conn.execute("SELECT role_title, name FROM users WHERE username = ?", (username,)).fetchone()
+                u_conn.close()
+                actor = f"{u_row['role_title']}({u_row['name']})" if u_row else username
+                if cur_name:
+                    alert_txt = f"{cur_zone.get('icon', '📍')} {actor}님이 '{cur_name}'에 도착했습니다!"
+                else:
+                    alert_txt = f"🚶 {actor}님이 '{prev_name}'에서 출발했습니다."
+                await send_message(room_id="family_all", sender_username=username, text=alert_txt, msg_type="TEXT", skip_push=True)
+                others = [m for m in ["미니미니", "Ljh", "도비사랑녀", "미니미니채"] if m != username]
+                await send_web_push_to_users(others, title="🛡️ 가족 안심 장소 알림", body=alert_txt, url="/?pwa=1", tag=f"place-{username}")
+            except Exception:
+                pass
+
     return {
         "success": True,
         "landmark": landmark,
@@ -290,6 +373,28 @@ async def update_gps_permission_status(username: str, gps_permission: str) -> di
     cursor.execute("UPDATE user_locations SET gps_permission = ? WHERE username = ?", (perm, username))
     conn.commit()
     conn.close()
+
+    # Life360 Place 도착/출발 자동 알림 (수동 지정이 아닌 실제 GPS/단축어 이동 시에만)
+    if not is_manual and prev_row is not None:
+        prev_name = prev_zone["name"] if prev_zone else None
+        cur_name = cur_zone["name"] if cur_zone else None
+        if prev_name != cur_name:
+            try:
+                from backend.services.chat import send_message
+                u_conn = get_db_connection()
+                u_row = u_conn.execute("SELECT role_title, name FROM users WHERE username = ?", (username,)).fetchone()
+                u_conn.close()
+                actor = f"{u_row['role_title']}({u_row['name']})" if u_row else username
+                if cur_name:
+                    alert_txt = f"{cur_zone.get('icon', '📍')} {actor}님이 '{cur_name}'에 도착했습니다!"
+                else:
+                    alert_txt = f"🚶 {actor}님이 '{prev_name}'에서 출발했습니다."
+                await send_message(room_id="family_all", sender_username=username, text=alert_txt, msg_type="TEXT", skip_push=True)
+                others = [m for m in ["미니미니", "Ljh", "도비사랑녀", "미니미니채"] if m != username]
+                await send_web_push_to_users(others, title="🛡️ 가족 안심 장소 알림", body=alert_txt, url="/?pwa=1", tag=f"place-{username}")
+            except Exception:
+                pass
+
     return {"success": True, "username": username, "gps_permission": perm}
 
 async def get_location_history(username: str, limit: int = 50) -> list:
@@ -348,6 +453,28 @@ async def rotate_shortcut_key(username: str) -> dict:
     """, (username, new_key, now_kst))
     conn.commit()
     conn.close()
+
+    # Life360 Place 도착/출발 자동 알림 (수동 지정이 아닌 실제 GPS/단축어 이동 시에만)
+    if not is_manual and prev_row is not None:
+        prev_name = prev_zone["name"] if prev_zone else None
+        cur_name = cur_zone["name"] if cur_zone else None
+        if prev_name != cur_name:
+            try:
+                from backend.services.chat import send_message
+                u_conn = get_db_connection()
+                u_row = u_conn.execute("SELECT role_title, name FROM users WHERE username = ?", (username,)).fetchone()
+                u_conn.close()
+                actor = f"{u_row['role_title']}({u_row['name']})" if u_row else username
+                if cur_name:
+                    alert_txt = f"{cur_zone.get('icon', '📍')} {actor}님이 '{cur_name}'에 도착했습니다!"
+                else:
+                    alert_txt = f"🚶 {actor}님이 '{prev_name}'에서 출발했습니다."
+                await send_message(room_id="family_all", sender_username=username, text=alert_txt, msg_type="TEXT", skip_push=True)
+                others = [m for m in ["미니미니", "Ljh", "도비사랑녀", "미니미니채"] if m != username]
+                await send_web_push_to_users(others, title="🛡️ 가족 안심 장소 알림", body=alert_txt, url="/?pwa=1", tag=f"place-{username}")
+            except Exception:
+                pass
+
     return {"success": True, "username": username, "api_key": new_key, "webhook_url": "https://family.danminlove.com/api/location/shortcut-webhook"}
 
 def verify_shortcut_key(api_key: str):
@@ -416,7 +543,7 @@ async def get_family_locations():
     SELECT 
         u.username, u.name, u.role_title, u.role_type, u.avatar, u.avatar_color,
         l.latitude, l.longitude, l.accuracy, l.address, l.landmark, l.battery_level, 
-        l.is_moving, l.is_manual, l.source, l.gps_permission, l.updated_at,
+        l.is_moving, l.is_manual, l.source, l.gps_permission, l.speed, l.updated_at,
         t.token, t.device_info, t.last_used_at AS token_last_used_at,
         (SELECT COUNT(*) FROM push_subscriptions ps WHERE ps.username = u.username) AS push_sub_count,
         (SELECT last_used_at FROM shortcut_keys sk WHERE sk.username = u.username) AS shortcut_last_used_at,
@@ -557,6 +684,9 @@ async def get_family_locations():
             else:
                 status_badge = "🔴 위치 미수신 (앱 실행/설정 필요)"
 
+        speed_kmh = round(float(r.get("speed") or 0.0) * 3.6, 1)
+        move_state = "DRIVING" if speed_kmh >= 15.0 else ("WALKING" if (bool(r["is_moving"]) or speed_kmh >= 2.0) else "STATIONARY")
+
         item = {
             "username": r["username"],
             "name": r["name"],
@@ -584,6 +714,8 @@ async def get_family_locations():
             "latitude": target_lat,
             "longitude": target_lon,
             "accuracy": r["accuracy"] if has_real_gps else None,
+            "speed_kmh": speed_kmh,
+            "move_state": move_state,
             "address": target_address,
             "landmark": target_landmark,
             "battery_level": r["battery_level"] if has_real_gps else None,
@@ -604,7 +736,7 @@ async def get_family_locations():
         "members": children + parents,
         "children": children,
         "parents": parents,
-        "safe_zones": SAFE_ZONES
+        "safe_zones": get_family_places_list()
     }
 
 async def request_child_ping(child_username: str, requester_name: str = "가족", sender_username: str = None):

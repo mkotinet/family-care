@@ -3,12 +3,12 @@
  * Handles App Shell Precaching, Network-First Runtime Caching, Real Web Push (iOS 16.4+ APNs / Android FCM) & One-Tap Auto-Ping
  */
 
-const CACHE_NAME = 'family-care-pwa-v2.0.0';
+const CACHE_NAME = 'family-care-pwa-v2.1.0';
 const PRECACHE_URLS = [
   '/',
-  '/static/style.css?v=2.0.0',
-  '/static/js/core.js?v=2.0.0',
-  '/static/app.js?v=2.0.0',
+  '/static/style.css?v=2.1.0',
+  '/static/js/core.js?v=2.1.0',
+  '/static/app.js?v=2.1.0',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',
   '/static/icons/apple-touch-icon.png'

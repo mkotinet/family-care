@@ -9,3 +9,5 @@ venv/
 data/*.db
 data/*.sqlite3
 data/*.db-journal
+
+loc-core/target/

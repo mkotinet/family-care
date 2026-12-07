@@ -18,10 +18,52 @@ services:
       - DEFAULT_LAT=37.643421
       - DEFAULT_LON=127.236018
       - DEFAULT_ADDRESS=경기도 남양주시 평내로 89 (평내동, 평내마젤란21아파트)
+      - INTERNAL_SYNC_SECRET=${INTERNAL_SYNC_SECRET:-}
+      - LOC_CORE_URL=http://family-loc-core:8091
+      - PUBLIC_BASE_URL=https://family.danminlove.com
     volumes:
       - family_care_data:/app/data
+    networks:
+      - default
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  family-loc-core:
+    build:
+      context: ./loc-core
+      dockerfile: Dockerfile
+    image: family-loc-core:latest
+    container_name: family-loc-core
+    restart: always
+    ports:
+      - "3091:8091"
+    environment:
+      - TZ=Asia/Seoul
+      - DB_PATH=/app/data/family_care.db
+      - LISTEN_ADDR=0.0.0.0:8091
+      - PUBLIC_BASE_URL=https://family.danminlove.com
+      - PYTHON_INTERNAL_URL=http://family-care-app:8000/internal/location-enriched
+      - INTERNAL_SYNC_SECRET=${INTERNAL_SYNC_SECRET:-}
+      - N8N_WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://n8n:5678/webhook/family-location-event}
+      - N8N_WEBHOOK_SECRET=${N8N_WEBHOOK_SECRET:-}
+      - STALE_ALERT_MINUTES=${STALE_ALERT_MINUTES:-60}
+      - BATTERY_WARN_PCT=${BATTERY_WARN_PCT:-20}
+      - BATTERY_CRIT_PCT=${BATTERY_CRIT_PCT:-10}
+    volumes:
+      - family_care_data:/app/data
+    mem_limit: 128m
+    cpu_shares: 512
+    networks:
+      - default
+      - n8n_default
+    depends_on:
+      - family-care
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8091/loc/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -30,3 +72,7 @@ services:
 volumes:
   family_care_data:
     name: family_care_data
+
+networks:
+  n8n_default:
+    external: true

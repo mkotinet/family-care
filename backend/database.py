@@ -139,6 +139,7 @@ def init_db():
         "source TEXT DEFAULT 'WEB_GPS'",
         "gps_permission TEXT DEFAULT 'UNKNOWN'",
         "speed REAL DEFAULT 0.0",
+        "is_charging INTEGER DEFAULT 0",
     ]:
         try:
             cursor.execute(f"ALTER TABLE user_locations ADD COLUMN {col_def}")
@@ -156,6 +157,52 @@ def init_db():
         radius INTEGER DEFAULT 250,
         created_by TEXT,
         created_at TEXT NOT NULL
+    )
+    """)
+
+    # 3-6. Rust 코어(family-loc-core) 지오펜스 히스테리시스·배터리·신호두절 상태머신 테이블
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS location_guard_state (
+        username TEXT PRIMARY KEY,
+        current_place_id INTEGER,
+        current_place_name TEXT,
+        candidate_place_id INTEGER,
+        candidate_hits INTEGER DEFAULT 0,
+        last_transition_at TEXT,
+        last_battery_alert_level INTEGER,
+        last_battery_alert_at TEXT,
+        last_stale_alert_at TEXT,
+        updated_at TEXT NOT NULL
+    )
+    """)
+
+    # 3-7. n8n 웹훅 발송 보장 Outbox 큐 (n8n 재시작·일시 장애 시 유실 0%)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS n8n_event_outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        username TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        next_retry_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        sent_at TEXT
+    )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_outbox_pending ON n8n_event_outbox(status, next_retry_at)")
+
+    # 3-8. 멀티 프로토콜(OwnTracks / Overland / Traccar / HA) 기기 매핑 테이블
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS device_bindings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        device_identifier TEXT NOT NULL,
+        api_secret TEXT NOT NULL,
+        enabled INTEGER DEFAULT 1,
+        created_at TEXT NOT NULL,
+        UNIQUE(provider, device_identifier)
     )
     """)
 
@@ -415,21 +462,6 @@ def set_cached_data(cache_key: str, data: dict, ttl_seconds: int = 300):
         cursor.execute("DELETE FROM user_tokens WHERE last_used_at < ?", (cutoff_tok,))
         _LAST_CACHE_GC_TS = now_mono
 
-    # 기본 Life360 가족 안심 장소(Places) 시딩
-    cursor.execute("SELECT COUNT(*) FROM family_places")
-    if cursor.fetchone()[0] == 0:
-        default_places = [
-            ("집 (평내마젤란21)", "🏡", 37.643421, 127.236018, 250),
-            ("평내초등학교 & 병설유치원", "🏫", 37.646123, 127.234512, 250),
-            ("평내호평역 & 학원가", "🚇", 37.653412, 127.244123, 350),
-            ("평내도서관 & 주민센터", "📖", 37.641203, 127.228945, 200),
-        ]
-        for pname, picon, plat, plon, prad in default_places:
-            cursor.execute("""
-            INSERT INTO family_places (name, icon, latitude, longitude, radius, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, 'system', ?)
-            """, (pname, picon, plat, plon, prad, now_kst))
-
     conn.commit()
     conn.close()
 
@@ -437,21 +469,6 @@ def delete_cached_data(cache_key_prefix: str):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM api_cache WHERE cache_key LIKE ?", (f"{cache_key_prefix}%",))
-    # 기본 Life360 가족 안심 장소(Places) 시딩
-    cursor.execute("SELECT COUNT(*) FROM family_places")
-    if cursor.fetchone()[0] == 0:
-        default_places = [
-            ("집 (평내마젤란21)", "🏡", 37.643421, 127.236018, 250),
-            ("평내초등학교 & 병설유치원", "🏫", 37.646123, 127.234512, 250),
-            ("평내호평역 & 학원가", "🚇", 37.653412, 127.244123, 350),
-            ("평내도서관 & 주민센터", "📖", 37.641203, 127.228945, 200),
-        ]
-        for pname, picon, plat, plon, prad in default_places:
-            cursor.execute("""
-            INSERT INTO family_places (name, icon, latitude, longitude, radius, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, 'system', ?)
-            """, (pname, picon, plat, plon, prad, now_kst))
-
     conn.commit()
     conn.close()
 

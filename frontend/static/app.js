@@ -4676,15 +4676,19 @@ async function loadShortcutConfigsInGuide() {
         <div style="font-family:monospace; font-size:10px; color:#475569; word-break:break-all; margin-top:3px;">${escapeHtml(webhookUrl)}</div>
       </div>
       ${list.map(c => {
+        const safeUser = String(c.username || "").replace(/'/g, "\\'");
         const safeKey = String(c.api_key || "").replace(/'/g, "\\'");
         const safeQuick = String(c.quick_get_template || "").replace(/'/g, "\\'");
+        const safeOtUrl = String(c.owntracks_url || "").replace(/'/g, "\\'");
         const safeRole = String(c.role_title || c.username).replace(/'/g, "\\'");
         return `
           <div style="background: white; border: 1px solid #bfdbfe; border-radius: 9px; padding: 8px 10px; font-size: 11px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
               <strong style="color:#0f172a;">${c.avatar || '🔑'} ${escapeHtml(c.role_title)} (${escapeHtml(c.name)})</strong>
-              <div style="display:flex; gap:4px;">
-                <button onclick="copyShortcutText('${safeQuick}', '${safeRole} 원라인 GET URL')" style="border:none; background:#0284c7; color:white; border-radius:6px; padding:3px 8px; font-size:10.5px; font-weight:800; cursor:pointer;">📋 원라인 GET URL 복사</button>
+              <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                <button onclick="downloadOwnTracksConfig('${safeUser}', '${safeRole}')" style="border:none; background:#4f46e5; color:white; border-radius:6px; padding:3px 8px; font-size:10.5px; font-weight:800; cursor:pointer;">📥 .otrc 설정파일</button>
+                <button onclick="copyShortcutText('${safeOtUrl}', '${safeRole} OwnTracks URL')" style="border:none; background:#7c3aed; color:white; border-radius:6px; padding:3px 7px; font-size:10.5px; font-weight:800; cursor:pointer;">🛰️ OwnTracks URL</button>
+                <button onclick="copyShortcutText('${safeQuick}', '${safeRole} 원라인 GET URL')" style="border:none; background:#0284c7; color:white; border-radius:6px; padding:3px 8px; font-size:10.5px; font-weight:800; cursor:pointer;">📋 단축어 GET</button>
                 <button onclick="copyShortcutText('${safeKey}', '${safeRole} 키')" style="border:none; background:#10b981; color:white; border-radius:6px; padding:3px 7px; font-size:10.5px; font-weight:800; cursor:pointer;">키 복사</button>
               </div>
             </div>
@@ -4715,6 +4719,93 @@ async function copyShortcutText(txt, label) {
   }
 }
 window.copyShortcutText = copyShortcutText;
+
+async function downloadOwnTracksConfig(username, roleLabel) {
+  if (!AppState.token) {
+    requireFamilyLogin("OwnTracks 설정 파일 다운로드");
+    return;
+  }
+  try {
+    const res = await fetch(`/api/location/owntracks-config/${encodeURIComponent(username)}?format=json`);
+    if (!res.ok) {
+      showToastNotice("설정 파일을 불러오지 못했습니다.");
+      return;
+    }
+    const data = await res.json();
+    const blob = new Blob([JSON.stringify(data.config, null, 2)], { type: "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = data.filename || "family.otrc";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToastNotice(`🛰️ ${roleLabel} OwnTracks 설정 파일(${a.download}) 저장 완료! 파일을 터치해 OwnTracks로 여세요.`);
+  } catch (e) {
+    showToastNotice("설정 파일 다운로드 중 오류가 발생했습니다.");
+  }
+}
+window.downloadOwnTracksConfig = downloadOwnTracksConfig;
+
+// Rust 코어(family-loc-core) 실시간 WebSocket 지도 동기화
+let _familyLocWs = null;
+let _familyLocWsRetryMs = 3000;
+let _familyLocWsRefreshTimer = null;
+
+function connectFamilyLocationWs() {
+  if (!AppState.token) return;
+  if (_familyLocWs && (_familyLocWs.readyState === WebSocket.OPEN || _familyLocWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  try {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/loc/ws?token=${encodeURIComponent(AppState.token)}`;
+    const ws = new WebSocket(wsUrl);
+    _familyLocWs = ws;
+    ws.onopen = () => {
+      _familyLocWsRetryMs = 3000;
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg && msg.type === "location_update") {
+          if (msg.event_type === "PLACE_ENTER") {
+            showToastNotice(`🛡️ ${msg.role_title || msg.username}님이 안심 장소에 도착했습니다!`);
+          } else if (msg.event_type === "PLACE_EXIT") {
+            showToastNotice(`🚶 ${msg.role_title || msg.username}님이 안심 장소에서 출발했습니다.`);
+          } else if (msg.event_type === "BATTERY_CRITICAL" || msg.event_type === "BATTERY_LOW") {
+            showToastNotice(`🪫 ${msg.role_title || msg.username}님 휴대폰 배터리 ${msg.battery_level}% 경고!`);
+          }
+          clearTimeout(_familyLocWsRefreshTimer);
+          _familyLocWsRefreshTimer = setTimeout(() => {
+            if (typeof fetchFamilyLocations === "function") fetchFamilyLocations(true);
+          }, 800);
+        }
+      } catch (e) {}
+    };
+    ws.onclose = () => {
+      _familyLocWs = null;
+      if (AppState.token && document.visibilityState !== "hidden") {
+        setTimeout(connectFamilyLocationWs, _familyLocWsRetryMs);
+        _familyLocWsRetryMs = Math.min(_familyLocWsRetryMs * 2, 60000);
+      }
+    };
+    ws.onerror = () => {
+      try { ws.close(); } catch (e) {}
+    };
+  } catch (e) {}
+}
+window.connectFamilyLocationWs = connectFamilyLocationWs;
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && AppState.token) {
+    connectFamilyLocationWs();
+  }
+});
+setTimeout(() => {
+  if (AppState.token) connectFamilyLocationWs();
+}, 2500);
 
 // Web Push VAPID 공개키 Base64URL -> Uint8Array 변환
 function urlBase64ToUint8Array(base64String) {

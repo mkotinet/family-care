@@ -49,3 +49,8 @@ DEFAULT_LOCATION = {
 APP_TITLE = "우리가족챙기기"
 APP_SUBTITLE = "우리 가족 데일리 라이프 & 건강·생활 비서"
 TIMEZONE = "Asia/Seoul"
+
+# Rust 위치 코어(family-loc-core) 내부 연동 계약 설정
+INTERNAL_SYNC_SECRET = os.getenv("INTERNAL_SYNC_SECRET", "").strip()
+LOC_CORE_URL = os.getenv("LOC_CORE_URL", "http://family-loc-core:8091").strip()
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://family.danminlove.com").rstrip("/")

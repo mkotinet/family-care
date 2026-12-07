@@ -2,7 +2,7 @@ import asyncio
 import secrets
 from datetime import datetime
 import zoneinfo
-from backend.config import KAKAO_REST_API_KEY, TIMEZONE, DEFAULT_LOCATION
+from backend.config import KAKAO_REST_API_KEY, TIMEZONE, DEFAULT_LOCATION, PUBLIC_BASE_URL
 from backend.database import get_db_connection, get_cached_data, set_cached_data
 from backend.coords import haversine_distance
 from backend.http_client import async_http_get_json
@@ -373,28 +373,6 @@ async def update_gps_permission_status(username: str, gps_permission: str) -> di
     cursor.execute("UPDATE user_locations SET gps_permission = ? WHERE username = ?", (perm, username))
     conn.commit()
     conn.close()
-
-    # Life360 Place 도착/출발 자동 알림 (수동 지정이 아닌 실제 GPS/단축어 이동 시에만)
-    if not is_manual and prev_row is not None:
-        prev_name = prev_zone["name"] if prev_zone else None
-        cur_name = cur_zone["name"] if cur_zone else None
-        if prev_name != cur_name:
-            try:
-                from backend.services.chat import send_message
-                u_conn = get_db_connection()
-                u_row = u_conn.execute("SELECT role_title, name FROM users WHERE username = ?", (username,)).fetchone()
-                u_conn.close()
-                actor = f"{u_row['role_title']}({u_row['name']})" if u_row else username
-                if cur_name:
-                    alert_txt = f"{cur_zone.get('icon', '📍')} {actor}님이 '{cur_name}'에 도착했습니다!"
-                else:
-                    alert_txt = f"🚶 {actor}님이 '{prev_name}'에서 출발했습니다."
-                await send_message(room_id="family_all", sender_username=username, text=alert_txt, msg_type="TEXT", skip_push=True)
-                others = [m for m in ["미니미니", "Ljh", "도비사랑녀", "미니미니채"] if m != username]
-                await send_web_push_to_users(others, title="🛡️ 가족 안심 장소 알림", body=alert_txt, url="/?pwa=1", tag=f"place-{username}")
-            except Exception:
-                pass
-
     return {"success": True, "username": username, "gps_permission": perm}
 
 async def get_location_history(username: str, limit: int = 50) -> list:
@@ -435,15 +413,82 @@ async def get_shortcut_configs(requester_user: dict) -> list:
         rows = [dict(r) for r in cursor.fetchall()]
     finally:
         conn.close()
-    base_url = "https://family.danminlove.com/api/location/shortcut-webhook"
+    base_url = f"{PUBLIC_BASE_URL}/api/location/shortcut-webhook"
     for r in rows:
+        api_key = r.get("api_key") or ""
+        if not api_key:
+            api_key = ensure_shortcut_key(r["username"])
+            r["api_key"] = api_key
         r["webhook_url"] = base_url
-        r["quick_get_template"] = f"{base_url}?key={r.get('api_key', '')}&lat=[현재위치위도]&lon=[현재위치경도]&bat=[배터리잔량]"
+        r["quick_get_template"] = f"{base_url}?key={api_key}&lat=[현재위치위도]&lon=[현재위치경도]&bat=[배터리잔량]"
+        r["owntracks_url"] = f"{PUBLIC_BASE_URL}/loc/owntracks?key={api_key}"
+        r["overland_url"] = f"{PUBLIC_BASE_URL}/loc/overland?key={api_key}"
+        r["traccar_url"] = f"{PUBLIC_BASE_URL}/loc/traccar?key={api_key}"
+        r["otrc_download_url"] = f"/api/location/owntracks-config/{r['username']}"
     return rows
+
+def ensure_shortcut_key(username: str) -> str:
+    """해당 가족 계정의 단축어/OwnTracks 공용 키 조회 (없으면 자동 생성)"""
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        row = cur.execute("SELECT api_key FROM shortcut_keys WHERE username = ?", (username,)).fetchone()
+        if row and row["api_key"]:
+            return row["api_key"]
+        new_key = secrets.token_urlsafe(24)
+        now_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("""
+        INSERT INTO shortcut_keys (username, api_key, created_at, last_used_at)
+        VALUES (?, ?, ?, NULL)
+        ON CONFLICT(username) DO UPDATE SET api_key = excluded.api_key
+        """, (username, new_key, now_kst))
+        conn.commit()
+        return new_key
+    finally:
+        conn.close()
+
+_OWNTRACKS_DEVICE_MAP = {
+    "미니미니": ("dad", "AD"),
+    "Ljh": ("mom", "AM"),
+    "도비사랑녀": ("child1", "C1"),
+    "미니미니채": ("child2", "C2"),
+}
+
+def build_owntracks_otrc_config(username: str) -> tuple[str, dict]:
+    """OwnTracks (iOS/Android 공통) 1클릭 임포트용 .otrc 설정 JSON 생성"""
+    api_key = ensure_shortcut_key(username)
+    device_slug, tid = _OWNTRACKS_DEVICE_MAP.get(username, (f"family_{abs(hash(username)) % 1000}", "FM"))
+    now_ts = int(datetime.now(KST).timestamp())
+    waypoints = []
+    for idx, p in enumerate(get_family_places_list()):
+        waypoints.append({
+            "_type": "waypoint",
+            "desc": str(p.get("name") or f"장소{idx + 1}")[:40],
+            "lat": float(p["latitude"]),
+            "lon": float(p["longitude"]),
+            "rad": int(p.get("radius") or 250),
+            "tst": now_ts + idx,
+        })
+    cfg = {
+        "_type": "configuration",
+        "mode": 3,
+        "url": f"{PUBLIC_BASE_URL}/loc/owntracks?key={api_key}",
+        "deviceId": device_slug,
+        "tid": tid,
+        "monitoring": 1,
+        "locatorInterval": 300,
+        "locatorDisplacement": 100,
+        "positions": 50,
+        "pubRetain": False,
+        "cmd": False,
+        "ignoreStaleLocations": 0,
+        "waypoints": waypoints,
+    }
+    return f"family-{device_slug}.otrc", cfg
 
 async def rotate_shortcut_key(username: str) -> dict:
     new_key = secrets.token_urlsafe(24)
-    now_kst = datetime.now(KST).isoformat()
+    now_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -453,29 +498,13 @@ async def rotate_shortcut_key(username: str) -> dict:
     """, (username, new_key, now_kst))
     conn.commit()
     conn.close()
-
-    # Life360 Place 도착/출발 자동 알림 (수동 지정이 아닌 실제 GPS/단축어 이동 시에만)
-    if not is_manual and prev_row is not None:
-        prev_name = prev_zone["name"] if prev_zone else None
-        cur_name = cur_zone["name"] if cur_zone else None
-        if prev_name != cur_name:
-            try:
-                from backend.services.chat import send_message
-                u_conn = get_db_connection()
-                u_row = u_conn.execute("SELECT role_title, name FROM users WHERE username = ?", (username,)).fetchone()
-                u_conn.close()
-                actor = f"{u_row['role_title']}({u_row['name']})" if u_row else username
-                if cur_name:
-                    alert_txt = f"{cur_zone.get('icon', '📍')} {actor}님이 '{cur_name}'에 도착했습니다!"
-                else:
-                    alert_txt = f"🚶 {actor}님이 '{prev_name}'에서 출발했습니다."
-                await send_message(room_id="family_all", sender_username=username, text=alert_txt, msg_type="TEXT", skip_push=True)
-                others = [m for m in ["미니미니", "Ljh", "도비사랑녀", "미니미니채"] if m != username]
-                await send_web_push_to_users(others, title="🛡️ 가족 안심 장소 알림", body=alert_txt, url="/?pwa=1", tag=f"place-{username}")
-            except Exception:
-                pass
-
-    return {"success": True, "username": username, "api_key": new_key, "webhook_url": "https://family.danminlove.com/api/location/shortcut-webhook"}
+    return {
+        "success": True,
+        "username": username,
+        "api_key": new_key,
+        "webhook_url": f"{PUBLIC_BASE_URL}/api/location/shortcut-webhook",
+        "owntracks_url": f"{PUBLIC_BASE_URL}/loc/owntracks?key={new_key}",
+    }
 
 def verify_shortcut_key(api_key: str):
     """단축어 API 키로 대상 username 검증 및 최근 사용 시각 갱신"""
@@ -543,13 +572,18 @@ async def get_family_locations():
     SELECT 
         u.username, u.name, u.role_title, u.role_type, u.avatar, u.avatar_color,
         l.latitude, l.longitude, l.accuracy, l.address, l.landmark, l.battery_level, 
-        l.is_moving, l.is_manual, l.source, l.gps_permission, l.speed, l.updated_at,
+        l.is_moving, l.is_manual, l.source, l.gps_permission, l.speed, l.is_charging, l.updated_at,
+        gs.current_place_name AS guard_place_name,
+        gs.last_transition_at AS guard_last_transition_at,
+        gs.last_battery_alert_level AS guard_battery_alert_level,
+        gs.last_stale_alert_at AS guard_stale_alert_at,
         t.token, t.device_info, t.last_used_at AS token_last_used_at,
         (SELECT COUNT(*) FROM push_subscriptions ps WHERE ps.username = u.username) AS push_sub_count,
         (SELECT last_used_at FROM shortcut_keys sk WHERE sk.username = u.username) AS shortcut_last_used_at,
         (SELECT COUNT(*) FROM location_history lh WHERE lh.username = u.username) AS history_count
     FROM users u
     LEFT JOIN user_locations l ON u.username = l.username
+    LEFT JOIN location_guard_state gs ON u.username = gs.username
     LEFT JOIN (
         SELECT username, token, device_info, last_used_at,
                ROW_NUMBER() OVER(PARTITION BY username ORDER BY last_used_at DESC) as rn
@@ -607,6 +641,10 @@ async def get_family_locations():
         source_labels = {
             "WEB_GPS": "웹앱 GPS",
             "IOS_SHORTCUT": "⚡ 자동단축어",
+            "OWNTRACKS": "🛰️ OwnTracks",
+            "OVERLAND": "📍 Overland",
+            "TRACCAR": "📡 Traccar",
+            "HA": "🏠 HomeAssistant",
             "PING_REPLY": "📲 요청회신",
             "MANUAL": "📌 수동지정",
         }
@@ -719,6 +757,11 @@ async def get_family_locations():
             "address": target_address,
             "landmark": target_landmark,
             "battery_level": r["battery_level"] if has_real_gps else None,
+            "is_charging": bool(r.get("is_charging")) if has_real_gps else False,
+            "guard_place_name": r.get("guard_place_name"),
+            "guard_last_transition_at": r.get("guard_last_transition_at"),
+            "guard_battery_alert_level": r.get("guard_battery_alert_level"),
+            "guard_stale_alert_at": r.get("guard_stale_alert_at"),
             "is_moving": bool(r["is_moving"]) if has_real_gps else False,
             "is_manual": is_manual,
             "updated_at": r["updated_at"] if has_real_gps else "미수신",
@@ -781,3 +824,137 @@ async def request_child_ping(child_username: str, requester_name: str = "가족"
         "push_sent": push_res.get("sent", 0),
         "push_total": push_res.get("total", 0),
     }
+
+
+async def handle_internal_location_enriched(payload: dict) -> dict:
+    """
+    Rust 코어(family-loc-core)가 위치 저장 및 지오펜스/배터리/신호두절 판정 직후 비동기로 호출하는 보강 엔드포인트:
+    1) 카카오 역지오코딩으로 정확한 도로명 주소·랜드마크 보강
+    2) 상태 전이(도착/출발/배터리 경고/신호 두절) 발생 시 가족톡 기록 및 VAPID Web Push 발송
+    """
+    username = str(payload.get("username") or "").strip()
+    if not username:
+        return {"success": False, "error": "missing username"}
+
+    lat = payload.get("lat")
+    lon = payload.get("lon")
+    event_type = str(payload.get("event_type") or "").upper()
+    place_name = payload.get("place_name") or ""
+    place_icon = payload.get("place_icon") or "📍"
+    prev_place_name = payload.get("prev_place_name") or ""
+    battery = payload.get("battery")
+    stale_minutes = payload.get("stale_minutes")
+
+    address = None
+    landmark = None
+
+    if lat is not None and lon is not None:
+        try:
+            f_lat = float(lat)
+            f_lon = float(lon)
+            geo = await reverse_geocode(f_lat, f_lon)
+            address = geo.get("full_address") or geo.get("display_name")
+            base_lm = determine_landmark(f_lat, f_lon)
+            if base_lm.startswith("외출 중") and geo.get("display_name"):
+                landmark = f"{geo['display_name']} ({base_lm})"
+            else:
+                landmark = base_lm
+
+            conn = get_db_connection()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "UPDATE user_locations SET address = ?, landmark = ? WHERE username = ?",
+                    (address, landmark, username),
+                )
+                cur.execute(
+                    """
+                    UPDATE location_history
+                    SET address = ?, landmark = ?
+                    WHERE id = (SELECT id FROM location_history WHERE username = ? ORDER BY id DESC LIMIT 1)
+                    """,
+                    (address, landmark, username),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    if event_type in ("PLACE_ENTER", "PLACE_EXIT", "BATTERY_LOW", "BATTERY_CRITICAL", "SIGNAL_LOST"):
+        try:
+            from backend.services.chat import send_message
+            u_conn = get_db_connection()
+            try:
+                u_row = u_conn.execute(
+                    "SELECT role_title, name, role_type FROM users WHERE username = ?",
+                    (username,),
+                ).fetchone()
+                all_users = [dict(r) for r in u_conn.execute("SELECT username, role_type FROM users").fetchall()]
+            finally:
+                u_conn.close()
+
+            u_dict = dict(u_row) if u_row else {"role_title": username, "name": username, "role_type": "CHILD"}
+            actor = f"{u_dict['role_title']}({u_dict['name']})"
+            bat_suffix = f" (배터리 {battery}%)" if battery is not None else ""
+
+            if event_type == "PLACE_ENTER":
+                title = "🛡️ 가족 안심 장소 도착"
+                alert_txt = f"{place_icon} {actor}님이 '{place_name}'에 도착했습니다!{bat_suffix}"
+                targets = [u["username"] for u in all_users if u["username"] != username]
+                tag = f"place-{username}"
+                urgency = "normal"
+            elif event_type == "PLACE_EXIT":
+                title = "🚶 가족 안심 장소 출발"
+                alert_txt = f"🚶 {actor}님이 '{prev_place_name}'에서 출발했습니다.{bat_suffix}"
+                targets = [u["username"] for u in all_users if u["username"] != username]
+                tag = f"place-{username}"
+                urgency = "normal"
+            elif event_type == "BATTERY_CRITICAL":
+                title = "🪫 가족 휴대폰 배터리 긴급!"
+                alert_txt = f"🚨 {actor}님 휴대폰 배터리가 {battery}%입니다! 곧 전원이 꺼질 수 있어요. (현재: {landmark or address or '확인 중'})"
+                targets = [u["username"] for u in all_users if u["role_type"] == "PARENT" or u["username"] == username]
+                tag = f"batt-{username}"
+                urgency = "high"
+            elif event_type == "BATTERY_LOW":
+                title = "🔋 가족 휴대폰 배터리 주의"
+                alert_txt = f"🔋 {actor}님 휴대폰 배터리가 {battery}% 이하입니다. 충전해 주세요! (현재: {landmark or address or '확인 중'})"
+                targets = [u["username"] for u in all_users if u["role_type"] == "PARENT" or u["username"] == username]
+                tag = f"batt-{username}"
+                urgency = "normal"
+            else:  # SIGNAL_LOST
+                title = "⚠️ 자녀 위치 신호 지연"
+                mins = int(stale_minutes or 60)
+                alert_txt = f"⚠️ {actor}님의 위치 신호가 {mins}분째 갱신되지 않았습니다. 마지막 위치: {landmark or address or '확인 필요'}"
+                targets = [u["username"] for u in all_users if u["role_type"] == "PARENT"]
+                tag = f"stale-{username}"
+                urgency = "high"
+
+            await send_message(room_id="family_all", sender_username=username, text=alert_txt, msg_type="TEXT", skip_push=True)
+            if targets:
+                await send_web_push_to_users(targets, title=title, body=alert_txt, url="/?pwa=1", tag=tag, urgency=urgency)
+        except Exception:
+            pass
+
+    return {"success": True, "username": username, "address": address, "landmark": landmark, "event_type": event_type}
+
+
+def get_guard_status(limit: int = 20) -> dict:
+    """Rust 코어 지오펜스·배터리·신호두절 상태 및 n8n Outbox 최근 이력 조회"""
+    safe_limit = max(1, min(int(limit or 20), 100))
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        states = [dict(r) for r in cur.execute("SELECT * FROM location_guard_state ORDER BY username ASC").fetchall()]
+        outbox = [
+            dict(r)
+            for r in cur.execute(
+                "SELECT id, event_type, username, status, retry_count, created_at, sent_at FROM n8n_event_outbox ORDER BY id DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+        ]
+        counts_rows = cur.execute("SELECT status, COUNT(*) AS cnt FROM n8n_event_outbox GROUP BY status").fetchall()
+        counts = {dict(r)["status"]: dict(r)["cnt"] for r in counts_rows}
+        return {"states": states, "outbox_counts": counts, "recent_events": outbox}
+    finally:
+        conn.close()

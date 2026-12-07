@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=4.0, user-scalable=yes, viewport-fit=cover">
   <title>우리가족챙기기 - 데일리 라이프 비서</title>
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="stylesheet" href="/static/style.css?v=2.1.0">
-  <link rel="manifest" href="/manifest.json?v=2.1.0">
+  <link rel="stylesheet" href="/static/style.css?v=2.2.0">
+  <link rel="manifest" href="/manifest.json?v=2.2.0">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icons/icon-512.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="우리가족챙기기">
-  <meta name="app-version" content="2.1.0">
+  <meta name="app-version" content="2.2.0">
 
   <!-- Leaflet 오픈스트리트맵 엔진 (카카오맵 인증/로딩 실패 시 즉시 자동 폴백 / SRI 무결성 검증 적용) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" referrerpolicy="no-referrer" />
@@ -654,6 +654,16 @@
 
       <!-- 아이폰 가이드 내용 -->
       <div id="guideContentIphone" style="display: block;">
+        <div style="background: #eef2ff; border: 1.5px solid #818cf8; border-radius: 12px; padding: 11px; margin-bottom: 10px;">
+          <div style="font-weight: 800; font-size: 13px; color: #312e81; margin-bottom: 5px;">🛰️ 0단계 (최고 추천): OwnTracks 직결 24시간 위치·배터리 연동 (Life360 대체)</div>
+          <div style="font-size: 12px; color: #3730a3; line-height: 1.6;">
+            1. App Store에서 <strong>OwnTracks</strong> (무료) 설치<br>
+            2. 아래 가족 카드의 <strong>[📥 .otrc 1클릭 설정파일]</strong> 다운로드 ➔ 파일 터치 시 주소·안심구역 자동 세팅!<br>
+            3. iOS <strong>설정 ➔ OwnTracks</strong>: 위치 <strong>[항상]</strong> + <strong>[정확한 위치 켬]</strong> + <strong>[백그라운드 앱 새로 고침 켬]</strong> + <strong>[셀룰러 데이터 켬]</strong><br>
+            <span style="font-size: 11px; color: #b91c1c; font-weight: 700;">🔒 스크린 타임 필수: [항상 허용]에 OwnTracks 추가 + 웹 콘텐츠 [항상 허용]에 family.danminlove.com 추가 + 권한 설정 후 [위치 서비스: 변경 허용 안 함] 잠금!</span>
+          </div>
+        </div>
+
         <div style="background: #fffbeb; border: 1.5px solid #fcd34d; border-radius: 12px; padding: 11px; margin-bottom: 10px;">
           <div style="font-weight: 800; font-size: 13px; color: #92400e; margin-bottom: 5px;">🚫 1단계: 매번 뜨는 위치 추적 팝업 영구 끄기 (가장 중요!)</div>
           <div style="font-size: 12px; color: #78350f; line-height: 1.6;">
@@ -688,6 +698,15 @@
 
       <!-- 갤럭시 가이드 내용 -->
       <div id="guideContentGalaxy" style="display: none;">
+        <div style="background: #eef2ff; border: 1.5px solid #818cf8; border-radius: 12px; padding: 12px; margin-bottom: 10px;">
+          <div style="font-weight: 800; font-size: 13px; color: #312e81; margin-bottom: 6px;">🛰️ 0단계 (최고 추천): OwnTracks 직결 24시간 연동</div>
+          <div style="font-size: 12px; color: #3730a3; line-height: 1.6;">
+            1. Google Play에서 <strong>OwnTracks</strong> (무료) 설치<br>
+            2. 아이폰 탭 하단의 가족별 <strong>[📥 .otrc 1클릭 설정파일]</strong> 받아 열기 (또는 OwnTracks URL 복사해 HTTP 모드에 입력)<br>
+            3. 아래 1~3단계처럼 <strong>OwnTracks 앱의 배터리를 '제한 없음' + 위치 '항상 허용'</strong>으로 설정하면 끝!
+          </div>
+        </div>
+
         <div style="background: #eff6ff; border: 1.5px solid #bfdbfe; border-radius: 12px; padding: 12px; margin-bottom: 10px;">
           <div style="font-weight: 800; font-size: 13px; color: #1e3a8a; margin-bottom: 6px;">⚡ 가장 중요: 배터리 '제한 없음' 설정 (앱 절전 방지)</div>
           <div style="font-size: 12px; color: #1e40af; line-height: 1.6;">
@@ -950,7 +969,7 @@
     <span class="zoom-reset-btn" title="기본 크기로 복귀">✕ 리셋</span>
   </div>
 
-  <script src="/static/js/core.js?v=2.1.0"></script>
-  <script src="/static/app.js?v=2.1.0"></script>
+  <script src="/static/js/core.js?v=2.2.0"></script>
+  <script src="/static/app.js?v=2.2.0"></script>
 </body>
 </html>

@@ -8,7 +8,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.config import DEFAULT_LOCATION, APP_TITLE, APP_SUBTITLE, TIMEZONE, PORT, KAKAO_JS_API_KEY, KAKAO_REST_API_KEY
+from backend.config import DEFAULT_LOCATION, APP_TITLE, APP_SUBTITLE, TIMEZONE, PORT, KAKAO_JS_API_KEY, KAKAO_REST_API_KEY, INTERNAL_SYNC_SECRET
 from backend.database import init_db, write_audit_log, get_audit_logs
 from backend.services.auth import (
     authenticate_user,
@@ -32,6 +32,9 @@ from backend.services.location import (
     get_family_places_list,
     add_family_place,
     delete_family_place,
+    build_owntracks_otrc_config,
+    handle_internal_location_enriched,
+    get_guard_status,
 )
 from backend.services.push import (
     get_vapid_public_key,
@@ -341,9 +344,44 @@ async def api_location_history(username: str = Query(...), limit: int = Query(50
 
 @app.get("/api/location/shortcut-config")
 async def api_location_shortcut_config(user: dict = Depends(require_auth)):
-    """아이폰 '단축어(Shortcuts)' 자동화 무인 백그라운드 위치전송용 웹훅 URL & 전용 키 조회"""
+    """아이폰 '단축어(Shortcuts)' 및 OwnTracks/Overland/Traccar 무인 백그라운드 위치전송용 URL & 전용 키 조회"""
     configs = await get_shortcut_configs(user)
     return {"success": True, "configs": configs}
+
+@app.get("/api/location/owntracks-config/{username}")
+async def api_location_owntracks_config(
+    username: str,
+    format: str = Query("file"),
+    user: dict = Depends(require_auth),
+):
+    """OwnTracks (iOS/Android) 1클릭 임포트용 .otrc 설정 파일 발급 (부모: 가족 전체, 자녀: 본인)"""
+    if user.get("role_type") != "PARENT" and username != user["username"]:
+        raise HTTPException(status_code=403, detail="본인의 설정 파일만 다운로드할 수 있습니다.")
+    filename, cfg = build_owntracks_otrc_config(username)
+    if format == "json":
+        return {"success": True, "filename": filename, "config": cfg}
+    return Response(
+        content=json.dumps(cfg, ensure_ascii=False, indent=2),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+@app.get("/api/location/guard-status")
+async def api_location_guard_status(limit: int = Query(20), user: dict = Depends(require_auth)):
+    """Rust 코어 지오펜스·배터리·신호두절 가드 상태 및 n8n 발송 이력 조회"""
+    return {"success": True, **get_guard_status(limit=limit)}
+
+@app.post("/internal/location-enriched")
+async def api_internal_location_enriched(
+    payload: dict = Body(...),
+    x_internal_secret: str = Header(None, alias="X-Internal-Secret"),
+):
+    """Rust 위치 코어(family-loc-core) 전용 내부 비동기 역지오코딩·채팅·웹푸시 보강 엔드포인트"""
+    import hmac
+    expected = INTERNAL_SYNC_SECRET
+    if expected and not hmac.compare_digest(str(x_internal_secret or ""), expected):
+        raise HTTPException(status_code=401, detail="Unauthorized internal sync call")
+    return await handle_internal_location_enriched(payload)
 
 @app.post("/api/location/shortcut-rotate")
 async def api_location_shortcut_rotate(request: Request, payload: dict = Body(...), user: dict = Depends(require_auth)):
